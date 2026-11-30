@@ -151,6 +151,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
 name = "chacha20"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -201,6 +207,15 @@ dependencies = [
  "serde",
  "static_assertions",
  "zmij",
+]
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -286,9 +301,9 @@ dependencies = [
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot_core",
+ "parking_lot_core 0.9.12",
 ]
 
 [[package]]
@@ -459,7 +474,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "ordermap",
- "parking_lot",
  "smallvec",
  "thin-vec",
 ]
@@ -482,10 +496,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "139ef39800118c7683f2fd3c98c1b23c09ae076556b435f8e9064ae108aaeeec"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "wasip2",
  "wasip3",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -519,8 +535,6 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -533,15 +547,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
-]
-
-[[package]]
-name = "hashlink"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
-dependencies = [
- "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -725,15 +730,6 @@ checksum = "71dd52191aae121e8611f1e8dc3e324dd0dd1dee1e6dd91d10ee07a3cfb4d9d8"
 
 [[package]]
 name = "intrusive-collections"
-version = "0.9.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "189d0897e4cbe8c75efedf3502c18c887b05046e59d28404d4d8e46cbc4d1e86"
-dependencies = [
- "memoffset",
-]
-
-[[package]]
-name = "intrusive-collections"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "80e165935eba36cb526af8389effd2005a741adcbb6ed32106cc68e3f7b92960"
@@ -815,9 +811,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libc"
-version = "0.2.182"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6800badb6cb2082ffd7b6a67e6125bb39f18782f793520caee8cb8846be06112"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libredox"
@@ -848,6 +844,15 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -915,6 +920,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.11.0",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "notify"
 version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -966,12 +983,12 @@ dependencies = [
 
 [[package]]
 name = "parking_lot"
-version = "0.12.5"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -983,6 +1000,18 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
 ]
@@ -1211,6 +1240,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
+dependencies = [
+ "bitflags 2.11.0",
+]
+
+[[package]]
 name = "redox_users"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1252,7 +1290,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
 name = "ruff_annotate_snippets"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "anstyle",
  "memchr",
@@ -1261,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_cache"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "char_str",
  "filetime",
@@ -1274,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_db"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "anstyle",
  "arc-swap",
@@ -1287,6 +1325,7 @@ dependencies = [
  "get-size2",
  "ignore",
  "matchit",
+ "memchr",
  "path-slash",
  "pathdiff",
  "ruff_annotate_snippets",
@@ -1300,7 +1339,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "same-file",
  "serde",
  "serde_json",
@@ -1317,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_diagnostics"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
  "is-macro",
@@ -1327,16 +1366,16 @@ dependencies = [
 
 [[package]]
 name = "ruff_index"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
  "ruff_macros",
- "salsa 0.28.5",
+ "salsa",
 ]
 
 [[package]]
 name = "ruff_macros"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "heck",
  "itertools",
@@ -1349,14 +1388,14 @@ dependencies = [
 
 [[package]]
 name = "ruff_memory_usage"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
 ]
 
 [[package]]
 name = "ruff_notebook"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "anyhow",
  "rand",
@@ -1371,11 +1410,11 @@ dependencies = [
 
 [[package]]
 name = "ruff_options_metadata"
-version = "0.0.19"
+version = "0.0.23"
 
 [[package]]
 name = "ruff_python_ast"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "aho-corasick",
  "arrayvec",
@@ -1390,7 +1429,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "serde",
  "thin-vec",
  "thiserror",
@@ -1398,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_codegen"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "ruff_python_ast",
  "ruff_python_literal",
@@ -1409,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_edits"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "ruff_python_ast",
  "ruff_source_file",
@@ -1418,9 +1457,8 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_importer"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
- "anyhow",
  "ruff_diagnostics",
  "ruff_python_ast",
  "ruff_python_codegen",
@@ -1431,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_literal"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "bitflags 2.11.0",
  "icu_normalizer",
@@ -1442,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_parser"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "bitflags 2.11.0",
  "bstr",
@@ -1463,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_stdlib"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "bitflags 2.11.0",
  "unicode-ident",
@@ -1471,8 +1509,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_trivia"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
+ "bstr",
  "itertools",
  "memchr",
  "ruff_source_file",
@@ -1484,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_ranged_value"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
  "ruff_db",
@@ -1496,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_source_file"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
  "memchr",
@@ -1506,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_text_size"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "get-size2",
  "serde",
@@ -1514,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_unicode_names2"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "phf",
  "ruff_unicode_names2_generator",
@@ -1522,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "ruff_unicode_names2_generator"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "phf_codegen",
  "rand",
@@ -1561,82 +1600,41 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "salsa"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-dependencies = [
- "boxcar",
- "crossbeam-queue",
- "crossbeam-utils",
- "hashbrown 0.15.5",
- "hashlink 0.10.0",
- "indexmap",
- "intrusive-collections 0.9.7",
- "inventory",
- "parking_lot",
- "portable-atomic",
- "rayon",
- "rustc-hash",
- "salsa-macro-rules 0.26.0",
- "salsa-macros 0.26.0",
- "smallvec",
- "thin-vec",
- "tracing",
-]
-
-[[package]]
-name = "salsa"
-version = "0.28.5"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27d2e6e19e39591cd99c01ac4141544b4d012cfd0831348629b8187fa9fe6d34"
+checksum = "bd5148601955971930fd37496e45eb2edc0be3e2281b9d8d63eead691ce8914b"
 dependencies = [
  "boxcar",
  "compact_str",
  "crossbeam-queue",
  "crossbeam-utils",
  "hashbrown 0.17.1",
- "hashlink 0.12.1",
+ "hashlink",
  "indexmap",
- "intrusive-collections 0.10.1",
+ "intrusive-collections",
  "inventory",
  "ordermap",
  "parking_lot",
  "portable-atomic",
  "rustc-hash",
- "salsa-macro-rules 0.28.5",
- "salsa-macros 0.28.5",
+ "salsa-macro-rules",
+ "salsa-macros",
  "smallvec",
  "thin-vec",
  "tracing",
- "typeid",
 ]
 
 [[package]]
 name = "salsa-macro-rules"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-
-[[package]]
-name = "salsa-macro-rules"
-version = "0.28.5"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baf90a551c38f25ed8489111d3d5827aa18e1b85963f5e6a298505b1d1e2cb7e"
+checksum = "3cb73471a56622d81575f106a5da1c807d5d01b0e48ac31196dd1becfe8ec976"
 
 [[package]]
 name = "salsa-macros"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
- "synstructure 0.13.2",
-]
-
-[[package]]
-name = "salsa-macros"
-version = "0.28.5"
+version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69dd77f86ec10e72e314f4ddf7c44c8d349e73cdff1aad524ba9668603fb0549"
+checksum = "4eee1f33b33ff39441c4d5487e442fd7347b0505030ee69b1bb7c79c2a6a1d79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1748,9 +1746,9 @@ checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
 
 [[package]]
 name = "smallvec"
-version = "1.15.1"
+version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "stable_deref_trait"
@@ -1856,9 +1854,9 @@ dependencies = [
 
 [[package]]
 name = "thin-vec"
-version = "0.2.14"
+version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144f754d318415ac792f9d69fc87abbbfc043ce2ef041c60f16ad828f638717d"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 dependencies = [
  "serde",
 ]
@@ -1987,7 +1985,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.26.0",
+ "salsa",
  "serde",
  "serde_json",
  "tempfile",
@@ -2000,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "ty_combine"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "ordermap",
  "ruff_db",
@@ -2010,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "ty_module_resolver"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "anyhow",
  "camino",
@@ -2026,7 +2024,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_stdlib",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "strum",
  "strum_macros",
  "thiserror",
@@ -2060,12 +2058,14 @@ dependencies = [
  "ruff_options_metadata",
  "ruff_python_ast",
  "ruff_ranged_value",
+ "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "serde",
  "serde_json",
  "shellexpand",
+ "similar",
  "strum",
  "strum_macros",
  "thiserror",
@@ -2081,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "ty_python_core"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "bitflags 2.11.0",
  "bitvec",
@@ -2097,7 +2097,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "serde",
  "smallvec",
  "static_assertions",
@@ -2106,12 +2106,11 @@ dependencies = [
  "ty_combine",
  "ty_module_resolver",
  "ty_site_packages",
- "ty_vendored",
 ]
 
 [[package]]
 name = "ty_python_semantic"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "bitflags 2.11.0",
  "char_str",
@@ -2139,7 +2138,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.5",
+ "salsa",
  "serde",
  "smallvec",
  "static_assertions",
@@ -2156,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "ty_site_packages"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "camino",
  "colored",
@@ -2176,14 +2175,14 @@ dependencies = [
 
 [[package]]
 name = "ty_static"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "ruff_macros",
 ]
 
 [[package]]
 name = "ty_vendored"
-version = "0.0.19"
+version = "0.0.23"
 dependencies = [
  "path-slash",
  "ruff_db",
@@ -2194,15 +2193,9 @@ dependencies = [
 
 [[package]]
 name = "typed-path"
-version = "0.12.3"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
-
-[[package]]
-name = "typeid"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "unicode-ident"
@@ -2666,6 +2659,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "zerotrie"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2700,14 +2713,20 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
+ "constant_time_eq",
  "crc32fast",
+ "getrandom 0.4.1",
  "indexmap",
+ "libc",
  "memchr",
+ "nix",
  "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

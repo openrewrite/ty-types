@@ -4,7 +4,7 @@ A Rust CLI that exposes [ty](https://github.com/astral-sh/ty)'s Python type infe
 
 ## Building
 
-Requires Rust 1.97+. The `ruff/` submodule must be checked out first:
+Requires Rust 1.98+. The `ruff/` submodule must be checked out first:
 
 ```bash
 git submodule update --init
@@ -182,6 +182,8 @@ A reference resolves when the binding is a function, class, type alias, or plain
 `moduleName` on a type descriptor is the module of the *value's* type — `builtins` for `SEP: str = "/"`, and absent entirely for `LIMIT = 5`. Binding is a property of the reference, which is why it is reported here rather than on the type.
 
 `definedIn` names the module that binds the symbol, not the one it is conventionally imported from: `os.sep` reports `posixpath.sep`. This is the convention descriptors already use — `os.path.join` reports `moduleName: "posixpath"`.
+
+A name bound more than once resolves to the binding that reaches the reference. Where module `m` imports `f` from `a`, calls it, then defines its own `f` and calls that, the first call reports `a.f` and the second `m.f`.
 
 A symbol bound in more than one branch of a conditional import resolves to the branch whose type was inferred at the reference. Where the branches declare the same type, the choice among them is arbitrary.
 

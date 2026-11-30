@@ -1907,6 +1907,71 @@ fn test_binding_survives_a_symbol_that_is_declared_before_it_is_bound() {
     );
 }
 
+/// The `binding` of every `ExprName` spelled `name` in `m.py`, in source order.
+fn name_bindings(files: &[(&str, &str)], name: &str) -> Vec<serde_json::Value> {
+    let dir = create_test_project(files);
+    let source = std::fs::read_to_string(dir.path().join("m.py")).unwrap();
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_with_bindings_request("m.py", 2),
+        &shutdown_request(99),
+    ]);
+    responses[1]["result"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["nodeKind"] == "ExprName"
+                && &source
+                    [n["start"].as_u64().unwrap() as usize..n["end"].as_u64().unwrap() as usize]
+                    == name
+        })
+        .map(|n| n["binding"].clone())
+        .collect()
+}
+
+#[test]
+fn a_rebound_name_binds_to_the_definition_that_reaches_it() {
+    let bindings = name_bindings(
+        &[
+            ("a.py", "def f() -> int: ...\n"),
+            (
+                "m.py",
+                "from a import f\n\nbefore = f\n\ndef f() -> str: ...\n\nafter = f\n",
+            ),
+        ],
+        "f",
+    );
+    assert_eq!(
+        bindings,
+        [
+            serde_json::json!({"definedIn": "a", "qualifiedName": "a.f"}),
+            serde_json::json!({"definedIn": "m", "qualifiedName": "m.f"}),
+        ],
+    );
+}
+
+#[test]
+fn a_builtin_binds_to_builtins() {
+    assert_eq!(
+        name_bindings(&[("m.py", "len\n")], "len"),
+        [serde_json::json!({"definedIn": "builtins", "qualifiedName": "builtins.len"})],
+    );
+}
+
+#[test]
+fn a_name_declared_global_binds_to_the_module() {
+    let bindings = name_bindings(
+        &[(
+            "m.py",
+            "CACHE = None\n\ndef load():\n    global CACHE\n    CACHE = 1\n    return CACHE\n",
+        )],
+        "CACHE",
+    );
+    let cache = serde_json::json!({"definedIn": "m", "qualifiedName": "m.CACHE"});
+    assert_eq!(bindings, [cache.clone(), cache.clone(), cache]);
+}
+
 #[test]
 fn test_bindings_are_omitted_unless_requested() {
     let dir = reexported_constants_project();

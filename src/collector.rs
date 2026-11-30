@@ -228,7 +228,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
             types.push(
                 inferred_declaration(db, definition)
                     .declared()
-                    .map(|declared| declared.inner_type()),
+                    .and_then(|declared| declared.inner_type()),
             );
         }
         if category.is_binding() {

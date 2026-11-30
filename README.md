@@ -183,6 +183,8 @@ A reference resolves when the binding is a function, class, type alias, or plain
 
 `definedIn` names the module that binds the symbol, not the one it is conventionally imported from: `os.sep` reports `posixpath.sep`. This is the convention descriptors already use — `os.path.join` reports `moduleName: "posixpath"`.
 
+A name bound more than once resolves to the binding that reaches the reference. Where module `m` imports `f` from `a`, calls it, then defines its own `f` and calls that, the first call reports `a.f` and the second `m.f`.
+
 A symbol bound in more than one branch of a conditional import resolves to the branch whose type was inferred at the reference. Where the branches declare the same type, the choice among them is arbitrary.
 
 ### CallSignatureInfo

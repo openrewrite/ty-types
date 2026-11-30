@@ -20,7 +20,8 @@ ruff_text_size = { path = "ruff/crates/ruff_text_size" }
 
 anyhow = "1.0"
 rustc-hash = "2.0.0"
-salsa = { git = "https://github.com/salsa-rs/salsa.git", rev = "53421c2fff87426fa0bb51cab06632b87646de13" }
+# The salsa ruff uses, so `salsa::Cancelled` is the type ruff's database raises.
+salsa = { version = "0.28.7", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

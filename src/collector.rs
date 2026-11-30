@@ -585,6 +585,10 @@ fn expr_kind_name(expr: &ast::Expr) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+
+    use ty_python_semantic::Db;
+
     use super::catch_collect;
 
     #[test]
@@ -601,17 +605,24 @@ mod tests {
 
     #[test]
     fn a_salsa_cancellation_keeps_unwinding() {
-        let escaped = std::panic::catch_unwind(|| {
-            let _: Result<(), _> = catch_collect("x.py", || {
-                std::panic::resume_unwind(Box::new(salsa::Cancelled::PendingWrite))
-            });
-        })
+        let project = tempfile::tempdir().unwrap();
+        let (db, _) = crate::project::create_database(project.path().to_str().unwrap()).unwrap();
+        let db: &dyn Db = &db;
+        db.cancellation_token().cancel();
+
+        // Raised by ruff's salsa, which `catch_collect` recognizes only if it is ours too.
+        let escaped = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _: Result<(), _> = catch_collect(
+                "x.py",
+                AssertUnwindSafe(|| db.unwind_if_revision_cancelled()),
+            );
+        }))
         .expect_err("a cancellation must propagate past catch_collect");
 
         assert!(
             matches!(
                 escaped.downcast_ref::<salsa::Cancelled>(),
-                Some(salsa::Cancelled::PendingWrite)
+                Some(salsa::Cancelled::Local)
             ),
             "the original cancellation must reach the caller unchanged"
         );

@@ -535,8 +535,6 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -549,15 +547,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
-]
-
-[[package]]
-name = "hashlink"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
-dependencies = [
- "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -738,15 +727,6 @@ name = "interpolator"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71dd52191aae121e8611f1e8dc3e324dd0dd1dee1e6dd91d10ee07a3cfb4d9d8"
-
-[[package]]
-name = "intrusive-collections"
-version = "0.9.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "189d0897e4cbe8c75efedf3502c18c887b05046e59d28404d4d8e46cbc4d1e86"
-dependencies = [
- "memoffset",
-]
 
 [[package]]
 name = "intrusive-collections"
@@ -999,16 +979,6 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api 0.4.14",
- "parking_lot_core 0.9.12",
 ]
 
 [[package]]
@@ -1369,7 +1339,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "same-file",
  "serde",
  "serde_json",
@@ -1400,7 +1370,7 @@ version = "0.0.23"
 dependencies = [
  "get-size2",
  "ruff_macros",
- "salsa 0.28.7",
+ "salsa",
 ]
 
 [[package]]
@@ -1459,7 +1429,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "serde",
  "thin-vec",
  "thiserror",
@@ -1630,30 +1600,6 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "salsa"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-dependencies = [
- "boxcar",
- "crossbeam-queue",
- "crossbeam-utils",
- "hashbrown 0.15.5",
- "hashlink 0.10.0",
- "indexmap",
- "intrusive-collections 0.9.7",
- "inventory",
- "parking_lot 0.12.5",
- "portable-atomic",
- "rayon",
- "rustc-hash",
- "salsa-macro-rules 0.26.0",
- "salsa-macros 0.26.0",
- "smallvec",
- "thin-vec",
- "tracing",
-]
-
-[[package]]
-name = "salsa"
 version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd5148601955971930fd37496e45eb2edc0be3e2281b9d8d63eead691ce8914b"
@@ -1663,16 +1609,16 @@ dependencies = [
  "crossbeam-queue",
  "crossbeam-utils",
  "hashbrown 0.17.1",
- "hashlink 0.12.1",
+ "hashlink",
  "indexmap",
- "intrusive-collections 0.10.1",
+ "intrusive-collections",
  "inventory",
  "ordermap",
- "parking_lot 0.13.0",
+ "parking_lot",
  "portable-atomic",
  "rustc-hash",
- "salsa-macro-rules 0.28.7",
- "salsa-macros 0.28.7",
+ "salsa-macro-rules",
+ "salsa-macros",
  "smallvec",
  "thin-vec",
  "tracing",
@@ -1680,25 +1626,9 @@ dependencies = [
 
 [[package]]
 name = "salsa-macro-rules"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-
-[[package]]
-name = "salsa-macro-rules"
 version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3cb73471a56622d81575f106a5da1c807d5d01b0e48ac31196dd1becfe8ec976"
-
-[[package]]
-name = "salsa-macros"
-version = "0.26.0"
-source = "git+https://github.com/salsa-rs/salsa.git?rev=53421c2fff87426fa0bb51cab06632b87646de13#53421c2fff87426fa0bb51cab06632b87646de13"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
- "synstructure 0.13.2",
-]
 
 [[package]]
 name = "salsa-macros"
@@ -2055,7 +1985,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.26.0",
+ "salsa",
  "serde",
  "serde_json",
  "tempfile",
@@ -2094,7 +2024,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_stdlib",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "strum",
  "strum_macros",
  "thiserror",
@@ -2116,7 +2046,7 @@ dependencies = [
  "globset",
  "notify",
  "ordermap",
- "parking_lot 0.13.0",
+ "parking_lot",
  "pep440_rs",
  "rayon",
  "regex",
@@ -2131,7 +2061,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "serde",
  "serde_json",
  "shellexpand",
@@ -2167,7 +2097,7 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "serde",
  "smallvec",
  "static_assertions",
@@ -2208,7 +2138,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "rustc-hash",
- "salsa 0.28.7",
+ "salsa",
  "serde",
  "smallvec",
  "static_assertions",

@@ -1842,6 +1842,103 @@ fn test_library_file_root() {
     );
 }
 
+/// The `typeId` of `symbol` in `module` of a `getLibraryApi` result, as a type-map key.
+fn library_symbol_id(result: &serde_json::Value, module: &str, symbol: &str) -> String {
+    let modules = result["modules"].as_array().expect("modules array");
+    let module = modules
+        .iter()
+        .find(|m| m["name"] == module)
+        .unwrap_or_else(|| panic!("should list module '{module}': {modules:?}"));
+    module["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == symbol)
+        .unwrap_or_else(|| panic!("should list symbol '{symbol}'"))["typeId"]
+        .as_u64()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn library_root_symlinked_into_the_project_keeps_its_classes_local() {
+    // `proj/vendor` links to a directory outside every search root, so its files
+    // are importable only under the symlinked spelling of the root.
+    let dir = create_test_project(&[
+        ("external/vendor/__init__.py", ""),
+        ("external/vendor/mod.py", "class Vendored: ...\n"),
+        ("proj/main.py", ""),
+    ]);
+    std::os::unix::fs::symlink(
+        dir.path().join("external/vendor"),
+        dir.path().join("proj/vendor"),
+    )
+    .unwrap();
+    let root = dir.path().join("proj");
+
+    let responses = run_session(&[
+        &initialize_request(root.to_str().unwrap(), 1),
+        &get_library_api_request(root.join("vendor").to_str().unwrap(), 2),
+        &shutdown_request(99),
+    ]);
+
+    let result = &responses[1]["result"];
+    let types: TypeMap = serde_json::from_value(result["types"].clone()).unwrap();
+    let id = library_symbol_id(result, "vendor.mod", "Vendored");
+    assert_eq!(types[&id]["kind"], "classLiteral");
+}
+
+#[test]
+fn library_discovers_a_module_file_symlinked_into_its_root() {
+    let dir = create_test_project(&[
+        ("store/impl.py", "class Linked: ...\n"),
+        ("proj/mypkg/__init__.py", ""),
+    ]);
+    std::os::unix::fs::symlink(
+        dir.path().join("store/impl.py"),
+        dir.path().join("proj/mypkg/linked.py"),
+    )
+    .unwrap();
+    let root = dir.path().join("proj");
+
+    let responses = run_session(&[
+        &initialize_request(root.to_str().unwrap(), 1),
+        &get_library_api_request(root.join("mypkg").to_str().unwrap(), 2),
+        &shutdown_request(99),
+    ]);
+
+    library_symbol_id(&responses[1]["result"], "mypkg.linked", "Linked");
+}
+
+#[test]
+fn library_stub_without_dunder_all_lists_only_reexported_imports() {
+    let dir = create_test_project(&[
+        ("mypkg/__init__.py", ""),
+        (
+            "mypkg/mod.pyi",
+            "from typing import Any\nfrom os import path as path\nx: Any\n",
+        ),
+    ]);
+
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_library_api_request(dir.path().join("mypkg").to_str().unwrap(), 2),
+        &shutdown_request(99),
+    ]);
+
+    let modules = responses[1]["result"]["modules"].as_array().unwrap();
+    let names: Vec<&str> = modules
+        .iter()
+        .find(|m| m["name"] == "mypkg.mod")
+        .expect("mypkg.mod present")["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["path", "x"]);
+}
+
 /// Fixture with one module excluded by the private-module filter and one symbol
 /// excluded by the `__all__` filter despite its public name.
 fn filtered_project() -> tempfile::TempDir {
@@ -2044,6 +2141,17 @@ fn test_stdlib_multi_module_local_set() {
 }
 
 #[test]
+fn stdlib_rejects_a_dotted_module_name() {
+    let dir = create_test_project(&[]);
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_stdlib_api_request(&["os.path"], 2),
+        &shutdown_request(99),
+    ]);
+    assert_eq!(responses[1]["error"]["code"], -32602);
+}
+
+#[test]
 fn test_stdlib_all_modules_dump() {
     let dir = create_test_project(&[("placeholder.py", "x = 1\n")]);
 
@@ -2125,6 +2233,26 @@ fn test_gettypes_first_party_boundary_classref() {
             .values()
             .any(|t| t["kind"] == "classRef" && t["className"] == "int"),
         "int should be a classRef under the first-party boundary"
+    );
+}
+
+#[test]
+fn first_party_root_relative_to_the_project_root() {
+    // The server's working directory is not the project.
+    let dir = create_test_project(&[("pkg/__init__.py", ""), ("pkg/a.py", "class Local: ...\n")]);
+
+    let responses = run_session(&[
+        &initialize_request_with_first_party_root(dir.path().to_str().unwrap(), "pkg", 1),
+        &get_types_request("pkg/a.py", 2),
+        &shutdown_request(99),
+    ]);
+
+    let types: TypeMap = serde_json::from_value(responses[1]["result"]["types"].clone()).unwrap();
+    assert!(
+        types
+            .values()
+            .any(|t| t["kind"] == "classLiteral" && t["className"] == "Local"),
+        "Local lies under the first-party root: {types:?}"
     );
 }
 

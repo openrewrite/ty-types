@@ -81,6 +81,8 @@ Must be the first call. Creates the project database.
 | Field | Type | Description |
 |---|---|---|
 | `params.projectRoot` | `string` | Absolute path to the Python project root |
+| `params.firstPartyRoot` | `string` | Optional. Package root, absolute or relative to `projectRoot`. `getTypes` reports a class defined outside it as a `classRef` |
+| `params.firstPartyModules` | `string[]` | Optional. Top-level module names, used when `firstPartyRoot` is absent: `getTypes` reports a class outside them as a `classRef` |
 
 Returns `{"ok": true}`.
 
@@ -120,6 +122,38 @@ Returns:
 ### `shutdown`
 
 Ends the session and exits the server. Returns `{"ok": true}`.
+
+### `getLibraryApi`
+
+Extracts the public API of one installed distribution. It has a registry of its own, so its type IDs are unrelated to those `getTypes` returns.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `params.roots` | `string[]` | | Package directories or module files the distribution installs, absolute or relative to `projectRoot`. A class defined outside all of them is a `classRef` |
+| `params.root` | `string` | | A single root, unioned with `roots`. One of the two is required |
+| `params.includePrivateModules` | `boolean` | `false` | Keep modules with an underscore-prefixed path component |
+| `params.includeNonExportedSymbols` | `boolean` | `false` | Keep module-level names `__all__` omits, or, with no `__all__`, underscore-prefixed names and a stub's imports not re-exported as `x as x` |
+| `params.includeDisplay` | `boolean` | `true` | Include `display` strings on type descriptors |
+
+Returns:
+
+```json
+{
+  "modules": [ { "name": "pkg.mod", "file": "pkg/mod.py", "symbols": [ { "name": string, "typeId": integer } ] } ],
+  "types": { "<TypeId>": <TypeDescriptor>, ... }
+}
+```
+
+`file` is relative to the parent of the root holding the module. A module whose inference panics is left out and named in a warning on stderr.
+
+### `getStdlibApi`
+
+Extracts the standard library's public API for the project's Python version, in the same shape as `getLibraryApi`. Its `file` repeats the module name.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `params.modules` | `string[]` | all | Top-level module names to extract. A class in any other module is a `classRef` |
+| `params.includeDisplay` | `boolean` | `true` | Include `display` strings on type descriptors |
 
 ## Schema
 
@@ -268,7 +302,7 @@ A class object itself (the value of `type[MyClass]`).
 
 #### `classRef`
 
-A class defined outside the boundary of a `getLibraryApi` or `getStdlibApi` extraction — identity only, no members, supertypes or type parameters.
+A class defined outside a boundary — the roots of `getLibraryApi`, the modules of `getStdlibApi`, or the first-party root or modules `initialize` sets for `getTypes`. Identity only, no members, supertypes or type parameters.
 
 | Field | Type | Description |
 |---|---|---|
@@ -278,7 +312,7 @@ A class defined outside the boundary of a `getLibraryApi` or `getStdlibApi` extr
 
 `qualifiedName` is what rejoins a ref to the `classLiteral` carrying the same class's body.
 
-Every field holding the type ID of a class reports `classRef` for a class outside the boundary, so `instance.classId`, `subclassOf.base` and `super.pivotClassId` each read as this kind rather than the `classLiteral` documented for them below.
+Every field holding the type ID of a class reports `classRef` for a class outside the boundary, so `instance.classId`, `subclassOf.base`, `super.pivotClassId` and `declaringClassId` each read as this kind rather than the `classLiteral` documented for them.
 
 #### `subclassOf`
 

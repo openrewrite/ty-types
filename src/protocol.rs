@@ -318,8 +318,7 @@ pub enum TypeDescriptor {
     },
 
     // Reference to a class defined outside the extracted package boundary.
-    // Identity only — no members, supertypes, or type parameters. Maps to
-    // the V3 type-table TAG_CLASS_REF on the consumer side.
+    // Identity only — no members, supertypes, or type parameters.
     #[serde(rename_all = "camelCase")]
     ClassRef {
         #[serde(skip_serializing_if = "Option::is_none")]

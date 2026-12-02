@@ -294,7 +294,7 @@ fn run_session(
                 write_response(stdout, &response);
             }
             "getLibraryApi" => {
-                let response = handle_get_library_api(&request, db);
+                let response = handle_get_library_api(&request, db, project_root);
                 write_response(stdout, &response);
             }
             "getStdlibApi" => {
@@ -353,22 +353,23 @@ fn write_response(stdout: &io::Stdout, response: &JsonRpcResponse) {
     let _ = out.flush();
 }
 
-/// Parse a path string into a `SystemPathBuf`, returning a JSON-RPC error
-/// response (tagged with `id`) if the path is not valid Unicode.
-fn parse_system_path(path: &str, id: &serde_json::Value) -> Result<SystemPathBuf, JsonRpcResponse> {
-    SystemPathBuf::from_path_buf(std::path::PathBuf::from(path)).map_err(|p| {
-        JsonRpcResponse::error(
-            id.clone(),
-            -32000,
-            format!("Non-Unicode path: {}", p.display()),
-        )
-    })
-}
-
 /// The project root as the client spelled it, and as the module resolver sees it.
 struct ProjectRoot {
     given: SystemPathBuf,
     canonical: SystemPathBuf,
+}
+
+impl ProjectRoot {
+    /// Spells `requested` from the root the module resolver sees. A path under the
+    /// root as given moves onto the canonical root, and a relative path is read
+    /// against it.
+    fn absolute(&self, requested: &SystemPath) -> SystemPathBuf {
+        match requested.strip_prefix(&self.given) {
+            Ok(relative) => self.canonical.join(relative),
+            Err(_) if requested.is_absolute() => requested.to_path_buf(),
+            Err(_) => self.canonical.join(requested),
+        }
+    }
 }
 
 fn do_initialize(
@@ -378,12 +379,6 @@ fn do_initialize(
         JsonRpcResponse::error(request.id.clone(), -32602, format!("Invalid params: {e}"))
     })?;
 
-    let first_party_root = params
-        .first_party_root
-        .as_deref()
-        .map(|root| parse_system_path(root, &request.id))
-        .transpose()?;
-
     let (db, canonical) = project::create_database(&params.project_root).map_err(|e| {
         JsonRpcResponse::error(
             request.id.clone(),
@@ -391,11 +386,16 @@ fn do_initialize(
             format!("Failed to initialize: {e}"),
         )
     })?;
+    let project_root = ProjectRoot {
+        given: SystemPathBuf::from(params.project_root.as_str()),
+        canonical,
+    };
 
     // Optional first-party boundary for the session's getTypes registry.
     // `firstPartyRoot` takes precedence; `firstPartyModules` is ignored when it
     // is set. With neither, there is no boundary (classes are fully expanded).
-    let boundary = if let Some(root) = first_party_root {
+    let boundary = if let Some(root) = &params.first_party_root {
+        let root = project_root.absolute(SystemPath::new(root));
         Some(under_roots(&db, &[root]))
     } else if !params.first_party_modules.is_empty() {
         Some(Boundary::Modules(
@@ -405,14 +405,7 @@ fn do_initialize(
         None
     };
 
-    Ok((
-        db,
-        ProjectRoot {
-            given: SystemPathBuf::from(params.project_root.as_str()),
-            canonical,
-        },
-        boundary,
-    ))
+    Ok((db, project_root, boundary))
 }
 
 /// The file to infer types for, taking the spelling of `absolute` that the module
@@ -438,15 +431,18 @@ fn belongs_to_a_module(db: &ProjectDatabase, file: File) -> bool {
     ty_module_resolver::file_to_module(db, resolver_file).is_some()
 }
 
-/// A boundary over `roots`, canonicalized because `resolve_file` prefers a file's
-/// canonical path.
+/// A boundary over `roots`, spelled both canonically and as given. `resolve_file`
+/// keeps the symlinked spelling of a file only that spelling makes importable.
 fn under_roots(db: &ProjectDatabase, roots: &[SystemPathBuf]) -> Boundary {
-    Boundary::UnderRoots(
-        roots
-            .iter()
-            .map(|root| project::canonical(db.system(), root))
-            .collect(),
-    )
+    let mut spellings = Vec::new();
+    for root in roots {
+        let canonical = project::canonical(db.system(), root);
+        if canonical != *root {
+            spellings.push(canonical);
+        }
+        spellings.push(root.clone());
+    }
+    Boundary::UnderRoots(spellings)
 }
 
 fn handle_get_types<'db>(
@@ -467,11 +463,7 @@ fn handle_get_types<'db>(
     };
 
     let requested = SystemPath::new(&params.file);
-    let absolute = match requested.strip_prefix(&project_root.given) {
-        Ok(relative) => project_root.canonical.join(relative),
-        Err(_) if requested.is_absolute() => requested.to_path_buf(),
-        Err(_) => project_root.canonical.join(requested),
-    };
+    let absolute = project_root.absolute(requested);
 
     let file = match resolve_file(db, &absolute) {
         Ok(f) => f,
@@ -520,7 +512,11 @@ fn handle_get_type_registry(
     JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
 }
 
-fn handle_get_library_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> JsonRpcResponse {
+fn handle_get_library_api(
+    request: &JsonRpcRequest,
+    db: &ProjectDatabase,
+    project_root: &ProjectRoot,
+) -> JsonRpcResponse {
     let params: GetLibraryApiParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
         Err(e) => {
@@ -532,13 +528,12 @@ fn handle_get_library_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> Jso
         }
     };
 
-    let mut roots = Vec::new();
-    for root in params.root.iter().chain(params.roots.iter()) {
-        match parse_system_path(root, &request.id) {
-            Ok(p) => roots.push(p),
-            Err(resp) => return resp,
-        }
-    }
+    let roots: Vec<SystemPathBuf> = params
+        .root
+        .iter()
+        .chain(params.roots.iter())
+        .map(|root| project_root.absolute(SystemPath::new(root)))
+        .collect();
     if roots.is_empty() {
         return JsonRpcResponse::error(
             request.id.clone(),
@@ -593,6 +588,14 @@ fn handle_get_stdlib_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> Json
     };
 
     let requested: rustc_hash::FxHashSet<String> = params.modules.into_iter().collect();
+    // The boundary compares top-level names, so `os.path` would select nothing.
+    if let Some(dotted) = requested.iter().find(|name| name.contains('.')) {
+        return JsonRpcResponse::error(
+            request.id.clone(),
+            -32602,
+            format!("Invalid params: `modules` takes top-level module names, got `{dotted}`"),
+        );
+    }
     // A subset request makes everything outside it a classRef; an empty request
     // means all stdlib is local, so no boundary cut is needed (full expansion).
     let program = db.project().program(db);

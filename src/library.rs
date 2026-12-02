@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use rustc_hash::FxHashSet;
@@ -48,7 +49,8 @@ fn is_public_symbol(
 /// Walk `root` for importable module files. `.pyi` wins over `.py` for the same
 /// module; unless `include_private` is set, files/dirs with an underscore-private
 /// path component are skipped. A root that is itself a module file yields that one
-/// module, taken as named regardless of the underscore convention.
+/// module, taken as named regardless of the underscore convention. Symlinks are
+/// followed, as an installed environment can be a symlink farm.
 fn discover_module_files(
     root: &SystemPath,
     include_private: bool,
@@ -72,12 +74,24 @@ fn discover_module_files(
     // key = module path relative to base WITHOUT extension; value = chosen file
     let mut chosen: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
     let mut stack = vec![root_std.to_path_buf()];
+    // Canonical directories already walked, so a symlink cycle ends.
+    let mut walked = FxHashSet::default();
 
     while let Some(dir) = stack.pop() {
+        if !walked.insert(dir.canonicalize()?) {
+            continue;
+        }
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
-            let file_type = entry.file_type()?;
+            let mut file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                // A dangling link names nothing to import.
+                let Ok(target) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                file_type = target.file_type();
+            }
             let name = entry.file_name();
             let name = name.to_string_lossy();
 
@@ -132,7 +146,8 @@ fn discover_module_files(
 }
 
 /// Register the public top-level symbols of each `(module_name, file, rel)` into
-/// the registry, producing one `LibraryModuleInfo` per module.
+/// the registry, producing one `LibraryModuleInfo` per module. A module whose
+/// inference panics is left out and named in a warning on stderr.
 fn collect_modules<'db>(
     db: &'db ProjectDatabase,
     program: Program<'db>,
@@ -142,38 +157,61 @@ fn collect_modules<'db>(
 ) -> Vec<LibraryModuleInfo> {
     let mut modules = Vec::new();
     for (name, file, rel) in items {
-        let program_file = ProgramFile::new(db, file, program);
-        let scope = global_scope(db, program_file);
-        let dunder_all = ty_python_semantic::dunder_all::dunder_all_names(db, program_file);
-
-        let mut symbols = Vec::new();
-        // Members arrive as all declarations followed by all bindings, so a
-        // declared-and-bound name yields two. Keeping the first gives the
-        // declared type precedence.
-        let mut seen = FxHashSet::default();
-        for mwd in all_end_of_scope_members(db, scope) {
-            let sym_name = mwd.member.name.as_str();
-            if !include_non_exported && !is_public_symbol(sym_name, dunder_all) {
-                continue;
-            }
-            if !seen.insert(sym_name.to_string()) {
-                continue;
-            }
-            let type_id = registry.register(mwd.member.ty, db).type_id;
-            symbols.push(LibrarySymbolInfo {
-                name: sym_name.to_string(),
-                type_id,
-            });
+        let collect =
+            AssertUnwindSafe(|| module_symbols(db, program, file, include_non_exported, registry));
+        match crate::collector::catch_collect(&rel, collect) {
+            Ok(symbols) => modules.push(LibraryModuleInfo {
+                name,
+                file: rel,
+                symbols,
+            }),
+            Err(message) => eprintln!("warning: {message}"),
         }
-        symbols.sort_by(|a, b| a.name.cmp(&b.name));
-        modules.push(LibraryModuleInfo {
-            name,
-            file: rel,
-            symbols,
-        });
     }
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     modules
+}
+
+fn module_symbols<'db>(
+    db: &'db ProjectDatabase,
+    program: Program<'db>,
+    file: ruff_db::files::File,
+    include_non_exported: bool,
+    registry: &mut TypeRegistry<'db>,
+) -> Vec<LibrarySymbolInfo> {
+    let program_file = ProgramFile::new(db, file, program);
+    let scope = global_scope(db, program_file);
+    let dunder_all = ty_python_semantic::dunder_all::dunder_all_names(db, program_file);
+    let is_stub = file.is_stub(db);
+
+    let mut symbols = Vec::new();
+    // Members arrive as all declarations followed by all bindings, so a
+    // declared-and-bound name yields two. Keeping the first gives the
+    // declared type precedence.
+    let mut seen = FxHashSet::default();
+    for mwd in all_end_of_scope_members(db, scope) {
+        let sym_name = mwd.member.name.as_str();
+        if !include_non_exported {
+            // A stub without `__all__` re-exports an imported name only in the
+            // `import x as x` form (PEP 484), which ty records on the definition.
+            let unexported_stub_import = is_stub
+                && dunder_all.is_none()
+                && !mwd.first_reachable_definition.is_reexported(db);
+            if unexported_stub_import || !is_public_symbol(sym_name, dunder_all) {
+                continue;
+            }
+        }
+        if !seen.insert(sym_name.to_string()) {
+            continue;
+        }
+        let type_id = registry.register(mwd.member.ty, db).type_id;
+        symbols.push(LibrarySymbolInfo {
+            name: sym_name.to_string(),
+            type_id,
+        });
+    }
+    symbols.sort_by(|a, b| a.name.cmp(&b.name));
+    symbols
 }
 
 /// Extract the public API of the distribution installed at `roots`. `registry`

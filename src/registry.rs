@@ -80,11 +80,6 @@ impl<'db> TypeRegistry<'db> {
         }
     }
 
-    /// Bound class-literal expansion to a single filesystem `root`.
-    pub fn with_boundary_root(program: Program<'db>, root: SystemPathBuf) -> Self {
-        Self::with_boundary(program, Boundary::UnderRoots(vec![root]))
-    }
-
     /// Bound class-literal expansion to a set of top-level module names
     /// (stdlib extraction): classes outside these modules become `classRef`.
     pub fn with_boundary_modules(

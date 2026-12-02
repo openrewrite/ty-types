@@ -163,6 +163,10 @@ impl WritableSystem for RecordingSystem {
         self.inner.write_file_bytes(path, content)
     }
 
+    fn remove_file(&self, path: &SystemPath) -> Result<()> {
+        self.inner.remove_file(path)
+    }
+
     fn create_directory_all(&self, path: &SystemPath) -> Result<()> {
         self.inner.create_directory_all(path)
     }

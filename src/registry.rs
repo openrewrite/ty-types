@@ -1,6 +1,8 @@
-use rustc_hash::FxHashMap;
+use ruff_db::system::SystemPathBuf;
+use rustc_hash::{FxHashMap, FxHashSet};
 use ty_module_resolver::ResolverFile;
-use ty_python_core::semantic_index;
+use ty_python_core::{attribute_scopes, semantic_index};
+use ty_python_semantic::types::class::StaticClassLiteral;
 use ty_python_semantic::types::display::qualified_name_components_from_scope;
 use ty_python_semantic::types::function::FunctionType;
 use ty_python_semantic::types::infer::original_class_type;
@@ -18,6 +20,14 @@ use crate::protocol::{
     TypedDictExtraItemsInfo, TypedDictFieldInfo,
 };
 
+/// Bounds which class literals get fully expanded vs. emitted as `classRef`.
+pub enum Boundary {
+    /// Local iff the class's file is under any of these filesystem roots.
+    UnderRoots(Vec<SystemPathBuf>),
+    /// Local iff the class's top-level module name is in this set (stdlib extraction).
+    Modules(rustc_hash::FxHashSet<String>),
+}
+
 /// A session-scoped registry that deduplicates types by identity.
 ///
 /// Since ty's `Type<'db>` derives `Hash + Eq` and Salsa interns types,
@@ -29,6 +39,9 @@ pub struct TypeRegistry<'db> {
     /// Tracks all type IDs registered since the last `drain_new_types()`,
     /// including component types registered transitively by `build_descriptor`.
     tracked_new_ids: Vec<TypeId>,
+    /// When set, class literals whose definition file is not local to the boundary
+    /// are emitted as `classRef` instead of being expanded.
+    boundary: Option<Boundary>,
     /// A session covers a single project, hence a single program, so one
     /// environment serves every descriptor built here.
     env: ProgramEnvironment<'db>,
@@ -53,8 +66,46 @@ impl<'db> TypeRegistry<'db> {
             descriptors: FxHashMap::default(),
             next_id: 1, // start at 1, reserve 0 for "no type"
             tracked_new_ids: Vec::new(),
+            boundary: None,
             env: ProgramEnvironment::from_program(program),
         }
+    }
+
+    /// Construct a registry with an explicit boundary: classes outside it are
+    /// emitted as `classRef` instead of being fully expanded.
+    pub fn with_boundary(program: Program<'db>, boundary: Boundary) -> Self {
+        Self {
+            boundary: Some(boundary),
+            ..Self::new(program)
+        }
+    }
+
+    /// Bound class-literal expansion to a set of top-level module names
+    /// (stdlib extraction): classes outside these modules become `classRef`.
+    pub fn with_boundary_modules(
+        program: Program<'db>,
+        modules: rustc_hash::FxHashSet<String>,
+    ) -> Self {
+        Self::with_boundary(program, Boundary::Modules(modules))
+    }
+
+    /// Whether a class defined in `file` should be emitted as a `classRef`
+    /// (a boundary is set and the class is not local to it).
+    fn is_external(&self, db: &'db dyn Db, file: ruff_db::files::File) -> bool {
+        let Some(boundary) = &self.boundary else {
+            return false;
+        };
+        let local = match boundary {
+            Boundary::UnderRoots(roots) => file
+                .path(db)
+                .as_system_path()
+                .is_some_and(|p| roots.iter().any(|root| p.starts_with(root.as_path()))),
+            Boundary::Modules(modules) => self.resolve_module_name(db, file).is_some_and(|name| {
+                let top = name.split('.').next().unwrap_or(name.as_str());
+                modules.contains(top)
+            }),
+        };
+        !local
     }
 
     /// Register a type and return its ID. If the type was already registered,
@@ -132,6 +183,53 @@ impl<'db> TypeRegistry<'db> {
         let class = index.class_definition_of_method(body_scope.file_scope_id(db))?;
         let class_literal = original_class_type(db, class)?;
         Some(self.register_component(Type::ClassLiteral(class_literal), db))
+    }
+
+    /// The members `class` defines itself. Its body's names come first, then the
+    /// attributes its methods assign through `self`.
+    fn class_members(
+        &mut self,
+        class: StaticClassLiteral<'db>,
+        db: &'db dyn Db,
+    ) -> Vec<ClassMemberInfo> {
+        let body_scope = class.body_scope(db);
+        let mut names = FxHashSet::default();
+        let mut members = Vec::new();
+        // A name both declared and bound comes back twice, its declaration first.
+        for mwd in list_members::all_end_of_scope_members(db, body_scope) {
+            if names.insert(mwd.member.name.to_string()) {
+                members.push(ClassMemberInfo {
+                    name: mwd.member.name.to_string(),
+                    type_id: self.register_component(mwd.member.ty, db),
+                    instance_attribute: false,
+                });
+            }
+        }
+
+        let index = semantic_index(db, body_scope.program_file(db));
+        for scope in attribute_scopes(db, body_scope) {
+            for place in index.place_table(scope).members() {
+                let Some(name) = place.as_instance_attribute() else {
+                    continue;
+                };
+                if !names.insert(name.to_string()) {
+                    continue;
+                }
+                let Some(ty) = class
+                    .own_instance_member(db, &self.env, name)
+                    .inner
+                    .ignore_possibly_undefined()
+                else {
+                    continue;
+                };
+                members.push(ClassMemberInfo {
+                    name: name.to_string(),
+                    type_id: self.register_component(ty, db),
+                    instance_attribute: true,
+                });
+            }
+        }
+        members
     }
 
     fn display_string(&self, ty: Type<'db>, db: &'db dyn Db) -> Option<String> {
@@ -265,7 +363,7 @@ impl<'db> TypeRegistry<'db> {
     fn typevar_kind_str(kind: TypeVarKind) -> &'static str {
         match kind {
             TypeVarKind::LegacyTypeVar | TypeVarKind::Pep695TypeVar => "TypeVar",
-            TypeVarKind::TypingSelf => "Self",
+            TypeVarKind::TypingSelf { .. } => "Self",
             TypeVarKind::LegacyParamSpec | TypeVarKind::Pep695ParamSpec => "ParamSpec",
             TypeVarKind::LegacyTypeVarTuple | TypeVarKind::Pep695TypeVarTuple => "TypeVarTuple",
             TypeVarKind::Pep613Alias => "TypeAlias",
@@ -519,6 +617,20 @@ impl<'db> TypeRegistry<'db> {
             }
 
             Type::ClassLiteral(class_literal) => {
+                let cl_file = class_literal.file(db);
+                let external = self.is_external(db, cl_file);
+                if external {
+                    let display = self.display_string(ty, db);
+                    let class_name = class_literal.name(db).to_string();
+                    let module_name = self.resolve_module_name(db, cl_file);
+                    let qualified_name = identifying(class_literal.qualified_name(db).to_string());
+                    return TypeDescriptor::ClassRef {
+                        display,
+                        class_name,
+                        module_name,
+                        qualified_name,
+                    };
+                }
                 let display = self.display_string(ty, db);
                 let class_name = class_literal.name(db).to_string();
                 let module_name = self.resolve_module_name(db, class_literal.file(db));
@@ -527,19 +639,8 @@ impl<'db> TypeRegistry<'db> {
                     self.build_type_parameters(class_literal.generic_context(db), db);
                 let supertypes = self.supertypes_from_class_literal(class_literal, db);
 
-                // Extract directly-defined class members (not inherited)
-                let members: Vec<ClassMemberInfo> = match class_literal {
-                    ClassLiteral::Static(static_class) => {
-                        list_members::all_end_of_scope_members(db, static_class.body_scope(db))
-                            .map(|mwd| {
-                                let type_id = self.register_component(mwd.member.ty, db);
-                                ClassMemberInfo {
-                                    name: mwd.member.name.to_string(),
-                                    type_id,
-                                }
-                            })
-                            .collect()
-                    }
+                let members = match class_literal {
+                    ClassLiteral::Static(static_class) => self.class_members(static_class, db),
                     _ => vec![],
                 };
 
@@ -555,10 +656,25 @@ impl<'db> TypeRegistry<'db> {
             }
 
             Type::GenericAlias(alias) => {
-                let display = self.display_string(ty, db);
                 let origin = alias.origin(db);
+                let origin_file = origin.file(db);
+                let external = self.is_external(db, origin_file);
+                if external {
+                    let display = self.display_string(ty, db);
+                    let class_name = origin.name(db).to_string();
+                    let module_name = self.resolve_module_name(db, origin_file);
+                    let qualified_name =
+                        identifying(ClassLiteral::Static(origin).qualified_name(db).to_string());
+                    return TypeDescriptor::ClassRef {
+                        display,
+                        class_name,
+                        module_name,
+                        qualified_name,
+                    };
+                }
+                let display = self.display_string(ty, db);
                 let class_name = origin.name(db).to_string();
-                let module_name = self.resolve_module_name(db, origin.file(db));
+                let module_name = self.resolve_module_name(db, origin_file);
                 let qualified_name =
                     identifying(ClassLiteral::Static(origin).qualified_name(db).to_string());
                 let supertypes: Vec<TypeId> = origin
@@ -566,16 +682,7 @@ impl<'db> TypeRegistry<'db> {
                     .iter()
                     .map(|&base| self.register_component(base, db))
                     .collect();
-                let members: Vec<ClassMemberInfo> =
-                    list_members::all_end_of_scope_members(db, origin.body_scope(db))
-                        .map(|mwd| {
-                            let type_id = self.register_component(mwd.member.ty, db);
-                            ClassMemberInfo {
-                                name: mwd.member.name.to_string(),
-                                type_id,
-                            }
-                        })
-                        .collect();
+                let members = self.class_members(origin, db);
                 TypeDescriptor::ClassLiteral {
                     display,
                     class_name,
@@ -892,9 +999,14 @@ impl<'db> TypeRegistry<'db> {
                 }
             }
 
-            Type::PropertyInstance(_) => {
+            Type::PropertyInstance(property) => {
                 let display = self.display_string(ty, db);
-                TypeDescriptor::Property { display }
+                TypeDescriptor::Property {
+                    display,
+                    getter: property.getter(db).map(|t| self.register_component(t, db)),
+                    setter: property.setter(db).map(|t| self.register_component(t, db)),
+                    deleter: property.deleter(db).map(|t| self.register_component(t, db)),
+                }
             }
 
             Type::KnownInstance(ki) => {

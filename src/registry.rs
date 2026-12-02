@@ -1,7 +1,8 @@
 use ruff_db::system::SystemPathBuf;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use ty_module_resolver::ResolverFile;
-use ty_python_core::semantic_index;
+use ty_python_core::{attribute_scopes, semantic_index};
+use ty_python_semantic::types::class::StaticClassLiteral;
 use ty_python_semantic::types::display::qualified_name_components_from_scope;
 use ty_python_semantic::types::function::FunctionType;
 use ty_python_semantic::types::infer::original_class_type;
@@ -189,6 +190,53 @@ impl<'db> TypeRegistry<'db> {
         Some(self.register_component(Type::ClassLiteral(class_literal), db))
     }
 
+    /// The members `class` defines itself. Its body's names come first, then the
+    /// attributes its methods assign through `self`.
+    fn class_members(
+        &mut self,
+        class: StaticClassLiteral<'db>,
+        db: &'db dyn Db,
+    ) -> Vec<ClassMemberInfo> {
+        let body_scope = class.body_scope(db);
+        let mut names = FxHashSet::default();
+        let mut members = Vec::new();
+        // A name both declared and bound comes back twice, its declaration first.
+        for mwd in list_members::all_end_of_scope_members(db, body_scope) {
+            if names.insert(mwd.member.name.to_string()) {
+                members.push(ClassMemberInfo {
+                    name: mwd.member.name.to_string(),
+                    type_id: self.register_component(mwd.member.ty, db),
+                    instance_attribute: false,
+                });
+            }
+        }
+
+        let index = semantic_index(db, body_scope.program_file(db));
+        for scope in attribute_scopes(db, body_scope) {
+            for place in index.place_table(scope).members() {
+                let Some(name) = place.as_instance_attribute() else {
+                    continue;
+                };
+                if !names.insert(name.to_string()) {
+                    continue;
+                }
+                let Some(ty) = class
+                    .own_instance_member(db, &self.env, name)
+                    .inner
+                    .ignore_possibly_undefined()
+                else {
+                    continue;
+                };
+                members.push(ClassMemberInfo {
+                    name: name.to_string(),
+                    type_id: self.register_component(ty, db),
+                    instance_attribute: true,
+                });
+            }
+        }
+        members
+    }
+
     fn display_string(&self, ty: Type<'db>, db: &'db dyn Db) -> Option<String> {
         Some(format!("{}", ty.display(db, &self.env)))
     }
@@ -320,7 +368,7 @@ impl<'db> TypeRegistry<'db> {
     fn typevar_kind_str(kind: TypeVarKind) -> &'static str {
         match kind {
             TypeVarKind::LegacyTypeVar | TypeVarKind::Pep695TypeVar => "TypeVar",
-            TypeVarKind::TypingSelf => "Self",
+            TypeVarKind::TypingSelf { .. } => "Self",
             TypeVarKind::LegacyParamSpec | TypeVarKind::Pep695ParamSpec => "ParamSpec",
             TypeVarKind::LegacyTypeVarTuple | TypeVarKind::Pep695TypeVarTuple => "TypeVarTuple",
             TypeVarKind::Pep613Alias => "TypeAlias",
@@ -393,6 +441,7 @@ impl<'db> TypeRegistry<'db> {
             KnownInstanceType::FunctoolsPartial(_) => "FunctoolsPartial",
             KnownInstanceType::Range { .. } => "Range",
             KnownInstanceType::FunctoolsPartialCall(_) => "FunctoolsPartialCall",
+            KnownInstanceType::MethodWrapper(_) => "MethodWrapper",
         }
     }
 
@@ -595,19 +644,8 @@ impl<'db> TypeRegistry<'db> {
                     self.build_type_parameters(class_literal.generic_context(db), db);
                 let supertypes = self.supertypes_from_class_literal(class_literal, db);
 
-                // Extract directly-defined class members (not inherited)
-                let members: Vec<ClassMemberInfo> = match class_literal {
-                    ClassLiteral::Static(static_class) => {
-                        list_members::all_end_of_scope_members(db, static_class.body_scope(db))
-                            .map(|mwd| {
-                                let type_id = self.register_component(mwd.member.ty, db);
-                                ClassMemberInfo {
-                                    name: mwd.member.name.to_string(),
-                                    type_id,
-                                }
-                            })
-                            .collect()
-                    }
+                let members = match class_literal {
+                    ClassLiteral::Static(static_class) => self.class_members(static_class, db),
                     _ => vec![],
                 };
 
@@ -649,16 +687,7 @@ impl<'db> TypeRegistry<'db> {
                     .iter()
                     .map(|&base| self.register_component(base, db))
                     .collect();
-                let members: Vec<ClassMemberInfo> =
-                    list_members::all_end_of_scope_members(db, origin.body_scope(db))
-                        .map(|mwd| {
-                            let type_id = self.register_component(mwd.member.ty, db);
-                            ClassMemberInfo {
-                                name: mwd.member.name.to_string(),
-                                type_id,
-                            }
-                        })
-                        .collect();
+                let members = self.class_members(origin, db);
                 TypeDescriptor::ClassLiteral {
                     display,
                     class_name,
@@ -745,9 +774,10 @@ impl<'db> TypeRegistry<'db> {
 
             Type::BoundMethod(bound) => {
                 let display = self.display_string(ty, db);
+                // A classmethod can bind a callable instance, which has no definition
+                // to take a name, a module or a declaring class from.
                 let func = bound.function(db);
-                let func_ty = Type::FunctionLiteral(func);
-                let name = Some(func.name(db).to_string());
+                let name = func.map(|f| f.name(db).to_string());
                 // Derive class name from the self_instance type
                 let class_name = match bound.self_instance(db) {
                     Type::NominalInstance(inst) => {
@@ -758,10 +788,10 @@ impl<'db> TypeRegistry<'db> {
                         .map(|n| n.class_literal(db, &env).name(db).to_string()),
                     _ => None,
                 };
-                let module_name = self.resolve_module_name(db, func.file(db));
-                let declaring_class_id = self.declaring_class_id(func, db);
+                let module_name = func.and_then(|f| self.resolve_module_name(db, f.file(db)));
+                let declaring_class_id = func.and_then(|f| self.declaring_class_id(f, db));
                 let (type_parameters, parameters, return_type) =
-                    self.build_function_params(func_ty, db);
+                    self.build_function_params(bound.func(db), db);
                 TypeDescriptor::BoundMethod {
                     display,
                     name,
@@ -777,9 +807,9 @@ impl<'db> TypeRegistry<'db> {
             Type::KnownBoundMethod(known_bound) => {
                 let display = self.display_string(ty, db);
                 let class_name = Some(known_bound.class().name(python_version).to_string());
-                let sigs: Vec<_> = known_bound.signatures(db, &env).collect();
-                let (type_parameters, parameters, return_type) = sigs
-                    .first()
+                let (type_parameters, parameters, return_type) = known_bound
+                    .callables(db, &env)
+                    .and_then(|callables| callables.signatures(db).next())
                     .map(|sig| self.build_params_from_signature(sig, db))
                     .unwrap_or((vec![], vec![], None));
                 TypeDescriptor::BoundMethod {
@@ -860,6 +890,23 @@ impl<'db> TypeRegistry<'db> {
                     display,
                     name,
                     qualified_name,
+                    value_type,
+                    type_parameters,
+                }
+            }
+
+            // An implicit alias whose value refers to itself (`R = tuple[int, "R | None"]`).
+            Type::Recursive(recursive) => {
+                let display = self.display_string(ty, db);
+                let value_type = recursive
+                    .unfold(db, &env)
+                    .into_unfolded()
+                    .map(|value_ty| self.register_component(value_ty, db));
+                let type_parameters = self.build_type_parameters(recursive.parameters(db), db);
+                TypeDescriptor::TypeAlias {
+                    display,
+                    name: recursive.name(db).to_string(),
+                    qualified_name: None,
                     value_type,
                     type_parameters,
                 }
@@ -957,19 +1004,22 @@ impl<'db> TypeRegistry<'db> {
                 }
             }
 
-            Type::PropertyInstance(_) => {
+            Type::PropertyInstance(property) => {
                 let display = self.display_string(ty, db);
-                TypeDescriptor::Property { display }
+                TypeDescriptor::Property {
+                    display,
+                    getter: property.getter(db).map(|t| self.register_component(t, db)),
+                    setter: property.setter(db).map(|t| self.register_component(t, db)),
+                    deleter: property.deleter(db).map(|t| self.register_component(t, db)),
+                }
             }
 
             Type::KnownInstance(ki) => {
                 let display = self.display_string(ty, db);
-                let known_class = ki.class(db);
-                let class_name = known_class.name(python_version).to_string();
-                // Resolved through the class literal so the module comes from the
-                // same path as every other descriptor's.
-                let module_name = known_class
-                    .try_to_class_literal(db, &self.env)
+                let class = ki.class(db);
+                let class_name = class.name(python_version).to_string();
+                let module_name = class
+                    .try_to_class_literal(db, &env)
                     .and_then(|cl| self.resolve_module_name(db, cl.file(db)));
 
                 let is_non_empty = match ki {
@@ -984,8 +1034,12 @@ impl<'db> TypeRegistry<'db> {
                     | KnownInstanceType::FunctoolsPartialCall(p) => Some(p),
                     _ => None,
                 };
-                let wrapped_type =
-                    partial.map(|p| self.register_component(p.wrapped(db).inner(db), db));
+                let wrapped_type = match ki {
+                    KnownInstanceType::MethodWrapper(w) => {
+                        Some(self.register_component(w.wrapped(db), db))
+                    }
+                    _ => partial.map(|p| self.register_component(p.wrapped(db).inner(db), db)),
+                };
                 let (parameters, return_type) = partial
                     .and_then(|p| p.partial(db).signatures(db).iter().next())
                     .map(|sig| {
@@ -1065,7 +1119,8 @@ impl<'db> TypeRegistry<'db> {
             Type::DataclassDecorator(_)
             | Type::DataclassTransformer(_)
             | Type::SlotDescriptor(_)
-            | Type::Divergent(_) => {
+            | Type::Divergent(_)
+            | Type::RecursiveVar(_) => {
                 let display = self.display_string(ty, db);
                 TypeDescriptor::Other { display }
             }

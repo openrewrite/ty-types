@@ -807,6 +807,81 @@ fn test_module_names() {
 }
 
 #[test]
+fn a_file_reached_through_symlinks_is_named_from_the_root_it_is_importable_under() {
+    // The package lives under `store/libs/pkg`, and both roots are reached through
+    // symlinks: `exec/libs` links to `store/libs`, and the project root is `link`.
+    let dir = create_test_project(&[
+        ("store/libs/pkg/pkg/__init__.py", ""),
+        ("store/libs/pkg/pkg/core.py", "class Base: ...\n"),
+        ("store/libs/pkg/pkg/sub/__init__.py", ""),
+        (
+            "store/libs/pkg/pkg/sub/impl.py",
+            "from pkg.core import Base\n\n\nclass Impl(Base): ...\n",
+        ),
+        (
+            "exec/ty.toml",
+            "[environment]\nextra-paths = [\"libs/pkg\"]\n",
+        ),
+        ("exec/main.py", "class Thing: ...\n"),
+    ]);
+    std::os::unix::fs::symlink(dir.path().join("store/libs"), dir.path().join("exec/libs"))
+        .unwrap();
+    std::os::unix::fs::symlink(dir.path().join("exec"), dir.path().join("link")).unwrap();
+    let root = dir.path().join("link");
+
+    let responses = run_session(&[
+        &initialize_request(root.to_str().unwrap(), 1),
+        &get_types_request(root.join("libs/pkg/pkg/sub/impl.py").to_str().unwrap(), 2),
+        &get_types_request(root.join("main.py").to_str().unwrap(), 3),
+        &shutdown_request(99),
+    ]);
+
+    // `Base` arrives through an import, so it is named through the search roots however
+    // the file was spelled; the classes declared in the two files have to agree with it.
+    assert_eq!(qualified_name(&responses[1], "Base"), "pkg.core.Base");
+    assert_eq!(qualified_name(&responses[1], "Impl"), "pkg.sub.impl.Impl");
+    assert_eq!(qualified_name(&responses[2], "Thing"), "main.Thing");
+}
+
+#[test]
+fn a_file_symlinked_into_the_project_is_named_from_the_project_root() {
+    // `proj/vendor` links to a directory outside the project, which no search root
+    // covers: the file is importable only as the path it was asked for names it.
+    let dir = create_test_project(&[
+        ("external/vendor/__init__.py", ""),
+        ("external/vendor/mod.py", "class Vendored: ...\n"),
+        ("proj/main.py", "from vendor.mod import Vendored\n"),
+    ]);
+    std::os::unix::fs::symlink(
+        dir.path().join("external/vendor"),
+        dir.path().join("proj/vendor"),
+    )
+    .unwrap();
+    let root = dir.path().join("proj");
+
+    let responses = run_session(&[
+        &initialize_request(root.to_str().unwrap(), 1),
+        &get_types_request(root.join("vendor/mod.py").to_str().unwrap(), 2),
+        &shutdown_request(99),
+    ]);
+
+    assert_eq!(
+        qualified_name(&responses[1], "Vendored"),
+        "vendor.mod.Vendored"
+    );
+}
+
+/// The `qualifiedName` of the one `classLiteral` named `class_name` in a response.
+fn qualified_name(response: &serde_json::Value, class_name: &str) -> serde_json::Value {
+    let types: TypeMap = serde_json::from_value(response["result"]["types"].clone()).unwrap();
+    types
+        .values()
+        .find(|t| t["kind"] == "classLiteral" && t["className"] == class_name)
+        .unwrap_or_else(|| panic!("should have classLiteral for '{class_name}'"))["qualifiedName"]
+        .clone()
+}
+
+#[test]
 fn test_typevar_variance_covariant() {
     let dir = create_test_project(&[(
         "v.py",
@@ -2159,7 +2234,17 @@ fn test_known_instance_kind_and_payloads() {
          def base(a: int, b: str, c: float) -> bytes: ...\n\
          p = functools.partial(base, 1)\n\
          non_empty = range(1, 10)\n\
-         empty = range(0)\n",
+         empty = range(0)\n\
+         class Fn:\n\
+         \x20   def __call__(self, x: int) -> str: ...\n\
+         class Holder:\n\
+         \x20   wrapped = staticmethod(Fn())\n\
+         from typing import NewType\n\
+         UserId = NewType('UserId', int)\n\
+         import dataclasses\n\
+         @dataclasses.dataclass\n\
+         class D:\n\
+         \x20   x: int = dataclasses.field(default=0)\n",
     )]);
 
     let responses = run_session(&[
@@ -2199,6 +2284,30 @@ fn test_known_instance_kind_and_payloads() {
         emptiness.contains(&true) && emptiness.contains(&false),
         "expected both a non-empty and an empty range, got {emptiness:?}"
     );
+
+    // A method wrapper carries the object it wraps; the `staticmethod[...]` instance
+    // type it falls back to cannot express it.
+    let wrapper = types
+        .values()
+        .find(|t| t["kind"] == "knownInstance" && t["knownInstanceKind"] == "MethodWrapper")
+        .expect("should have a MethodWrapper knownInstance");
+    assert_eq!(wrapper["className"], "staticmethod");
+    let wrapped_id = wrapper["wrappedType"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("method wrapper should carry what it wraps: {wrapper:?}"));
+    assert_eq!(types[&wrapped_id.to_string()]["className"], "Fn");
+
+    // `moduleName` is the module defining the class, as on the class's own descriptor;
+    // ty looks `NewType` up through `typing_extensions`, but it is defined in `typing`.
+    let module_of = |kind: &str| {
+        types
+            .values()
+            .find(|t| t["kind"] == "knownInstance" && t["knownInstanceKind"] == kind)
+            .unwrap_or_else(|| panic!("should have a {kind} knownInstance"))["moduleName"]
+            .clone()
+    };
+    assert_eq!(module_of("NewType"), "typing");
+    assert_eq!(module_of("Field"), "dataclasses");
 }
 
 #[test]
@@ -2231,6 +2340,31 @@ fn test_type_alias_qualified_name() {
 
     assert_eq!(find("Top")["qualifiedName"], "ta.Top");
     assert_eq!(find("Nested")["qualifiedName"], "ta.Outer.Nested");
+}
+
+#[test]
+fn test_implicit_recursive_alias() {
+    let dir = create_test_project(&[(
+        "ra.py",
+        "R = tuple[int, \"R | None\"]\n\
+         def f(x: R) -> None: ...\n",
+    )]);
+
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_request("ra.py", 2),
+        &shutdown_request(99),
+    ]);
+
+    let types: TypeMap = serde_json::from_value(responses[1]["result"]["types"].clone()).unwrap();
+    let alias = types
+        .values()
+        .find(|t| t["kind"] == "typeAlias" && t["name"] == "R")
+        .unwrap_or_else(|| panic!("should have type alias 'R': {types:?}"));
+    let value_id = alias["valueType"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("alias should carry its unfolded body: {alias:?}"));
+    assert_eq!(types[&value_id.to_string()]["className"], "tuple");
 }
 
 #[test]
@@ -2703,6 +2837,71 @@ fn test_binding_survives_a_symbol_that_is_declared_before_it_is_bound() {
     );
 }
 
+/// The `binding` of every `ExprName` spelled `name` in `m.py`, in source order.
+fn name_bindings(files: &[(&str, &str)], name: &str) -> Vec<serde_json::Value> {
+    let dir = create_test_project(files);
+    let source = std::fs::read_to_string(dir.path().join("m.py")).unwrap();
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_with_bindings_request("m.py", 2),
+        &shutdown_request(99),
+    ]);
+    responses[1]["result"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["nodeKind"] == "ExprName"
+                && &source
+                    [n["start"].as_u64().unwrap() as usize..n["end"].as_u64().unwrap() as usize]
+                    == name
+        })
+        .map(|n| n["binding"].clone())
+        .collect()
+}
+
+#[test]
+fn a_rebound_name_binds_to_the_definition_that_reaches_it() {
+    let bindings = name_bindings(
+        &[
+            ("a.py", "def f() -> int: ...\n"),
+            (
+                "m.py",
+                "from a import f\n\nbefore = f\n\ndef f() -> str: ...\n\nafter = f\n",
+            ),
+        ],
+        "f",
+    );
+    assert_eq!(
+        bindings,
+        [
+            serde_json::json!({"definedIn": "a", "qualifiedName": "a.f"}),
+            serde_json::json!({"definedIn": "m", "qualifiedName": "m.f"}),
+        ],
+    );
+}
+
+#[test]
+fn a_builtin_binds_to_builtins() {
+    assert_eq!(
+        name_bindings(&[("m.py", "len\n")], "len"),
+        [serde_json::json!({"definedIn": "builtins", "qualifiedName": "builtins.len"})],
+    );
+}
+
+#[test]
+fn a_name_declared_global_binds_to_the_module() {
+    let bindings = name_bindings(
+        &[(
+            "m.py",
+            "CACHE = None\n\ndef load():\n    global CACHE\n    CACHE = 1\n    return CACHE\n",
+        )],
+        "CACHE",
+    );
+    let cache = serde_json::json!({"definedIn": "m", "qualifiedName": "m.CACHE"});
+    assert_eq!(bindings, [cache.clone(), cache.clone(), cache]);
+}
+
 #[test]
 fn test_bindings_are_omitted_unless_requested() {
     let dir = reexported_constants_project();
@@ -3171,4 +3370,119 @@ fn test_a_call_in_a_quoted_annotation_binds_as_it_does_unquoted() {
         calls[0]["callSignature"], calls[1]["callSignature"],
         "a call reached through the sub-model binds as one in the file's own AST does"
     );
+}
+
+#[test]
+fn test_a_property_names_its_accessors() {
+    let dir = create_test_project(&[
+        (
+            "hook.py",
+            "from remote import Remote\n\
+             \n\
+             class Hook:\n\
+             \x20   @property\n\
+             \x20   def y(self) -> int:\n\
+             \x20       return 1\n\
+             \n\
+             \x20   @property\n\
+             \x20   def z(self) -> str:\n\
+             \x20       return \"\"\n\
+             \n\
+             \x20   @z.setter\n\
+             \x20   def z(self, value: str) -> None: ...\n\
+             \n\
+             \x20   @z.deleter\n\
+             \x20   def z(self) -> None: ...\n",
+        ),
+        (
+            "remote.pyi",
+            "class Remote:\n\
+             \x20   @property\n\
+             \x20   def r(self) -> bytes: ...\n",
+        ),
+    ]);
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_request("hook.py", 2),
+        &shutdown_request(99),
+    ]);
+    let types: TypeMap = serde_json::from_value(responses[1]["result"]["types"].clone()).unwrap();
+    let by_id = |id: &serde_json::Value| types[&id.as_u64().unwrap().to_string()].clone();
+
+    let property = |class_name: &str, member: &str| {
+        let class = types
+            .values()
+            .find(|t| t["kind"] == "classLiteral" && t["className"] == class_name)
+            .unwrap_or_else(|| panic!("expected a classLiteral for {class_name}"));
+        let entry = class["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == member)
+            .unwrap_or_else(|| panic!("expected member {member} on {class_name}"));
+        let descriptor = by_id(&entry["typeId"]);
+        assert_eq!(descriptor["kind"], "property");
+        descriptor
+    };
+    let returns = |function: &serde_json::Value| {
+        assert_eq!(function["kind"], "function");
+        by_id(&function["returnType"])["display"].clone()
+    };
+
+    let read_only = property("Hook", "y");
+    assert_eq!(returns(&by_id(&read_only["getter"])), "int");
+    assert!(read_only.get("setter").is_none());
+    assert!(read_only.get("deleter").is_none());
+
+    let writable = property("Hook", "z");
+    assert_eq!(returns(&by_id(&writable["setter"])), "None");
+    assert_eq!(returns(&by_id(&writable["deleter"])), "None");
+
+    let stubbed = property("Remote", "r");
+    assert_eq!(returns(&by_id(&stubbed["getter"])), "bytes");
+}
+
+#[test]
+fn test_class_members_list_each_name_once_with_the_attributes_its_methods_assign() {
+    let dir = create_test_project(&[(
+        "hook.py",
+        "class Base:\n\
+         \x20   def __init__(self) -> None:\n\
+         \x20       self.inherited = 1\n\
+         \n\
+         class Hook(Base):\n\
+         \x20   declared: str\n\
+         \n\
+         \x20   def __init__(self) -> None:\n\
+         \x20       self.x = 1\n\
+         \x20       self.declared = \"\"\n",
+    )]);
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_request("hook.py", 2),
+        &shutdown_request(99),
+    ]);
+    let types: TypeMap = serde_json::from_value(responses[1]["result"]["types"].clone()).unwrap();
+    let hook = types
+        .values()
+        .find(|t| t["kind"] == "classLiteral" && t["className"] == "Hook")
+        .expect("expected a classLiteral for Hook");
+    let members = hook["members"].as_array().unwrap();
+    let member = |name: &str| members.iter().find(|m| m["name"] == name).unwrap();
+
+    let mut names: Vec<&str> = members
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["__init__", "declared", "x"]);
+
+    let x = member("x");
+    assert_eq!(x["instanceAttribute"], true);
+    assert_eq!(
+        types[&x["typeId"].as_u64().unwrap().to_string()]["display"],
+        "int"
+    );
+
+    assert!(member("declared").get("instanceAttribute").is_none());
 }

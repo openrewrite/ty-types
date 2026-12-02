@@ -11,7 +11,9 @@ use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::call::CallArguments;
 use ty_python_semantic::types::call::bind::CheckTypesMode;
 use ty_python_semantic::types::constraints::ConstraintSetBuilder;
-use ty_python_semantic::types::definition_resolution::find_symbol_in_scope;
+use ty_python_semantic::types::definition_resolution::{
+    find_symbol_in_scope, resolve_definition, user_visible_definitions,
+};
 use ty_python_semantic::types::display::qualified_name_components_from_scope;
 use ty_python_semantic::types::signatures::{ConcatenateTail, ParametersKind};
 use ty_python_semantic::types::{ParameterKind, ProgramEnvironment, Type, TypeContext};
@@ -150,12 +152,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
     fn binding_info(&self, expr: &ast::Expr, inferred: Option<Type<'db>>) -> Option<BindingInfo> {
         let db = self.db;
         let candidates: Vec<Definition<'db>> = match expr {
-            ast::Expr::Name(name) => definitions_for_name(
-                &self.model,
-                name.id.as_str(),
-                name.into(),
-                ImportAliasResolution::ResolveAliases,
-            ),
+            ast::Expr::Name(name) => self.definitions_reaching(name),
             ast::Expr::Attribute(attribute) => definitions_for_attribute(&self.model, attribute),
             _ => return None,
         }
@@ -163,10 +160,11 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
         .filter_map(only_definition)
         .collect();
 
-        // A symbol bound under `if sys.platform == ...` yields one definition per
-        // branch, in source order and unfiltered by reachability. The live branch is
-        // the one matching the type this file binds the symbol to, which every
-        // reference shares. A lone candidate is the answer already, whatever its type.
+        // A symbol another module binds under `if sys.platform == ...` reaches here as
+        // one definition per branch, in source order and unfiltered by reachability.
+        // The live branch is the one matching the type this file binds the symbol to,
+        // which every reference shares. A lone candidate is the answer already,
+        // whatever its type.
         let matched = self
             .bound_types_here(expr)
             .unwrap_or_else(|| vec![inferred]);
@@ -186,6 +184,42 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
             defined_in: self.module_name_of(definition.file(db))?,
             qualified_name: self.qualified_name_of(definition)?,
         })
+    }
+
+    /// The definitions whose value this use of `name` can read, followed through imports.
+    fn definitions_reaching(&self, name: &ast::ExprName) -> Vec<ResolvedDefinition<'db>> {
+        let db = self.db;
+        let reaching = self
+            .model
+            .reaching_definitions(name)
+            .filter(|resolution| !resolution.crosses_scope_declaration())
+            .map(|resolution| {
+                user_visible_definitions(db, resolution.definitions().iter().copied())
+            })
+            .unwrap_or_default();
+        if reaching.is_empty() {
+            // A builtin, an assignment target, or a name no binding reaches. Also a
+            // `global` or `nonlocal` name, whose assignments in this scope would be
+            // qualified by this scope rather than the one that owns the name.
+            return definitions_for_name(
+                &self.model,
+                name.id.as_str(),
+                name.into(),
+                ImportAliasResolution::ResolveAliases,
+            );
+        }
+        reaching
+            .into_iter()
+            .flat_map(|definition| {
+                resolve_definition(
+                    db,
+                    &self.env,
+                    definition,
+                    Some(name.id.as_str()),
+                    ImportAliasResolution::ResolveAliases,
+                )
+            })
+            .collect()
     }
 
     /// The types the name carries at its binding in the reference's own scope, which
@@ -228,7 +262,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
             types.push(
                 inferred_declaration(db, definition)
                     .declared()
-                    .map(|declared| declared.inner_type()),
+                    .and_then(|declared| declared.inner_type()),
             );
         }
         if category.is_binding() {
@@ -284,16 +318,12 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
 
         // Get the callable type from the function expression
         let func_type = call_expr.func.inferred_type(&self.model)?;
-        let callable_type = func_type
-            .try_upcast_to_callable(db, env)?
-            .into_type(db, env);
+        let callable_type = func_type.try_upcast_to_callable(db, env)?.to_type(db, env);
 
         // Build typed arguments so check_types can infer TypeVar specializations
         let call_arguments =
             CallArguments::from_arguments_typed(&call_expr.arguments, |splatted_value| {
-                splatted_value
-                    .inferred_type(&self.model)
-                    .unwrap_or(Type::unknown())
+                splatted_value.inferred_type(&self.model)
             });
 
         // Bind parameters and run type checking to resolve specializations
@@ -589,6 +619,10 @@ fn expr_kind_name(expr: &ast::Expr) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+
+    use ty_python_semantic::Db;
+
     use super::catch_collect;
 
     #[test]
@@ -605,17 +639,24 @@ mod tests {
 
     #[test]
     fn a_salsa_cancellation_keeps_unwinding() {
-        let escaped = std::panic::catch_unwind(|| {
-            let _: Result<(), _> = catch_collect("x.py", || {
-                std::panic::resume_unwind(Box::new(salsa::Cancelled::PendingWrite))
-            });
-        })
+        let project = tempfile::tempdir().unwrap();
+        let (db, _) = crate::project::create_database(project.path().to_str().unwrap()).unwrap();
+        let db: &dyn Db = &db;
+        db.cancellation_token().cancel();
+
+        // Raised by ruff's salsa, which `catch_collect` recognizes only if it is ours too.
+        let escaped = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _: Result<(), _> = catch_collect(
+                "x.py",
+                AssertUnwindSafe(|| db.unwind_if_revision_cancelled()),
+            );
+        }))
         .expect_err("a cancellation must propagate past catch_collect");
 
         assert!(
             matches!(
                 escaped.downcast_ref::<salsa::Cancelled>(),
-                Some(salsa::Cancelled::PendingWrite)
+                Some(salsa::Cancelled::Local)
             ),
             "the original cancellation must reach the caller unchanged"
         );

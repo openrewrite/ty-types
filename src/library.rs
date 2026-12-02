@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use ruff_db::files::system_path_to_file;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use rustc_hash::FxHashSet;
 use ty_module_resolver::{ResolverFile, all_modules};
@@ -198,7 +197,7 @@ pub fn extract_library_api<'db>(
     for root in roots {
         for discovered in discover_module_files(root.as_path(), visibility.include_private_modules)?
         {
-            let Ok(file) = system_path_to_file(db, discovered.abs.as_path()) else {
+            let Ok(file) = crate::resolve_file(db, discovered.abs.as_path()) else {
                 continue;
             };
             let resolver_file = ResolverFile::new(db, file, resolver_env);

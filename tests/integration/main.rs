@@ -2098,6 +2098,22 @@ fn test_stdlib_single_module_with_classref_boundary() {
 }
 
 #[test]
+fn stdlib_module_file_is_its_path_under_the_stdlib_directory() {
+    let dir = create_test_project(&[]);
+
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_stdlib_api_request(&["os"], 2),
+        &shutdown_request(99),
+    ]);
+
+    let modules = responses[1]["result"]["modules"].as_array().unwrap();
+    let file = |name: &str| modules.iter().find(|m| m["name"] == name).unwrap()["file"].clone();
+    assert_eq!(file("os"), "os/__init__.pyi");
+    assert_eq!(file("os.path"), "os/path.pyi");
+}
+
+#[test]
 fn test_stdlib_multi_module_local_set() {
     // Request `string` + `builtins` together: both are local, so builtins `str`
     // is a full classLiteral (not a classRef), and an unrequested module is absent.

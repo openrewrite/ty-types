@@ -146,7 +146,8 @@ pub struct LibraryModuleInfo {
     pub name: String,
     /// Module file path relative to its root's parent, e.g. "requests/sessions.py".
     /// Including the root's own name keeps same-named modules from sibling roots
-    /// (`mypy/main.py` vs `mypyc/main.py`) distinct.
+    /// (`mypy/main.py` vs `mypyc/main.py`) distinct. A stdlib module's path is
+    /// relative to the stdlib directory, e.g. "os/path.pyi".
     pub file: String,
     pub symbols: Vec<LibrarySymbolInfo>,
 }

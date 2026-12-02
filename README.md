@@ -148,7 +148,7 @@ Returns:
 
 ### `getStdlibApi`
 
-Extracts the standard library's public API for the project's Python version, in the same shape as `getLibraryApi`. Its `file` repeats the module name.
+Extracts the standard library's public API for the project's Python version, in the same shape as `getLibraryApi`. Its `file` is relative to the stdlib directory, e.g. `os/path.pyi`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|

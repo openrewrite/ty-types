@@ -290,7 +290,19 @@ pub fn extract_stdlib_api<'db>(
         let Some(file) = module.file(db) else {
             continue;
         };
-        items.push((name.clone(), file, name));
+        let rel = stdlib_relative_path(file.path(db).as_str(), &name);
+        items.push((name, file, rel));
     }
     collect_modules(db, program, items, false, registry)
+}
+
+/// The path of a stdlib module's file under the stdlib directory: the trailing
+/// components that spell its dotted name, plus `__init__.pyi` for a package.
+fn stdlib_relative_path(path: &str, module_name: &str) -> String {
+    let components: Vec<&str> = path.split(['/', '\\']).collect();
+    let is_package = components
+        .last()
+        .is_some_and(|f| f.starts_with("__init__."));
+    let depth = module_name.split('.').count() + usize::from(is_package);
+    components[components.len().saturating_sub(depth)..].join("/")
 }

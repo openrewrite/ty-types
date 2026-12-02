@@ -273,12 +273,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
 
     fn qualified_name_of(&self, definition: Definition<'db>) -> Option<String> {
         let db = self.db;
-        let mut components = qualified_name_components_from_scope(
-            db,
-            definition.program_file(db),
-            definition.file_scope(db),
-            0,
-        );
+        let mut components = qualified_name_components_from_scope(db, definition.scope(db));
         components.push(self.definition_name_of(definition)?);
         Some(components.join("."))
     }

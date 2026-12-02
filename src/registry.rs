@@ -973,14 +973,9 @@ impl<'db> TypeRegistry<'db> {
                 let name = newtype.name(db).to_string();
                 // A `NewType` has no defining class to ask, so walk its definition's
                 // enclosing scopes — the primitive `TypeAliasType::qualified_name`
-                // builds on. Definitions sit directly in that scope, so skip none.
+                // builds on.
                 let definition = newtype.definition(db);
-                let mut components = qualified_name_components_from_scope(
-                    db,
-                    definition.program_file(db),
-                    definition.file_scope(db),
-                    0,
-                );
+                let mut components = qualified_name_components_from_scope(db, definition.scope(db));
                 components.push(name.clone());
                 let base_type = self.register_component(newtype.concrete_base_type(db), db);
                 TypeDescriptor::NewType {

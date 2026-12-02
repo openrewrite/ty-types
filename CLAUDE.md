@@ -8,9 +8,10 @@
 
 - `src/main.rs` — JSON-RPC stdio loop with session lifecycle (initialize → getTypes* → shutdown)
 - `src/protocol.rs` — Serde types for JSON-RPC requests/responses and TypeDescriptor enum
-- `src/project.rs` — ProjectDatabase setup using OsSystem and ProjectMetadata::discover
+- `src/project.rs` — ProjectDatabase setup using a RecordingSystem and ProjectMetadata::discover
 - `src/registry.rs` — TypeRegistry: deduplicates Type<'db> → TypeId with structured descriptors
 - `src/collector.rs` — SourceOrderVisitor that walks Python AST, gets types via HasType trait
+- `src/reads.rs` — RecordingSystem: the `System` under the database, recording each file whose content is read
 
 The registry persists across getTypes requests within a session. This works because `run_session()` borrows `&ProjectDatabase` and creates `TypeRegistry<'db>` in the same scope, so the lifetime is naturally shared.
 
@@ -47,7 +48,7 @@ Reach for `--release` only to measure inference speed or ship a binary.
 
 JSON-RPC over stdin/stdout, one JSON object per line.
 
-Methods: `initialize`, `getTypes`, `getTypeRegistry`, `getLibraryApi`, `getStdlibApi`, `shutdown`.
+Methods: `initialize`, `getTypes`, `getTypeRegistry`, `getLibraryApi`, `getStdlibApi`, `getReadFiles`, `shutdown`.
 
 `getLibraryApi` extracts the public API of one installed distribution. Its `roots` param lists the paths that distribution installs — mypy ships `mypy/` and `mypyc/`, pytest ships `_pytest/`, `pytest/` and a bare `py.py` — each a package directory or a single module file. The boundary spans their union, so a class defined in one root and referenced from another stays a full `classLiteral`; classes outside every root become `classRef`. `root` names a single root and is unioned with `roots`. Two visibility filters are on by default and each has an opt-out: `includePrivateModules` keeps modules with an underscore-prefixed path component, and `includeNonExportedSymbols` keeps module-level symbols that `__all__` omits (or, with no `__all__`, underscore-prefixed ones). A root named explicitly is always extracted, whatever its name. Each module lists every public top-level name once; where a name is both declared and bound (`x: int = 1`, `def`, `class`, `import`), the declared type wins.
 

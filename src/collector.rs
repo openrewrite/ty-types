@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn a_salsa_cancellation_keeps_unwinding() {
         let project = tempfile::tempdir().unwrap();
-        let (db, _) = crate::project::create_database(project.path().to_str().unwrap()).unwrap();
+        let (db, _, _) = crate::project::create_database(project.path().to_str().unwrap()).unwrap();
         let db: &dyn Db = &db;
         db.cancellation_token().cancel();
 

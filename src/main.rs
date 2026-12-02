@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 mod collector;
+mod library;
 mod project;
 mod protocol;
 mod registry;
@@ -10,10 +11,11 @@ use std::panic::AssertUnwindSafe;
 use std::process;
 
 use protocol::{
-    CliResult, GetTypeRegistryResult, GetTypesParams, GetTypesResult, InitializeParams,
-    InitializeResult, JsonRpcRequest, JsonRpcResponse,
+    CliResult, GetLibraryApiParams, GetLibraryApiResult, GetStdlibApiParams, GetTypeRegistryResult,
+    GetTypesParams, GetTypesResult, InitializeParams, InitializeResult, JsonRpcRequest,
+    JsonRpcResponse,
 };
-use registry::TypeRegistry;
+use registry::{Boundary, TypeRegistry};
 use ruff_db::Db as _;
 use ruff_db::files::{File, FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
@@ -198,8 +200,8 @@ fn run_serve() {
 
         match request.method.as_str() {
             "initialize" => {
-                let (db, root) = match do_initialize(&request) {
-                    Ok(pair) => {
+                let (db, root, boundary) = match do_initialize(&request) {
+                    Ok(parts) => {
                         write_response(
                             &stdout,
                             &JsonRpcResponse::success(
@@ -207,7 +209,7 @@ fn run_serve() {
                                 serde_json::to_value(InitializeResult { ok: true }).unwrap(),
                             ),
                         );
-                        pair
+                        parts
                     }
                     Err(response) => {
                         write_response(&stdout, &response);
@@ -216,7 +218,7 @@ fn run_serve() {
                 };
 
                 // Enter session loop with persistent registry
-                if run_session(&db, &root, &mut lines, &stdout) {
+                if run_session(&db, &root, boundary, &mut lines, &stdout) {
                     return; // shutdown requested
                 }
                 // If session ended without shutdown (e.g., re-initialize),
@@ -248,12 +250,19 @@ fn run_serve() {
 fn run_session(
     db: &ProjectDatabase,
     project_root: &ProjectRoot,
+    boundary: Option<Boundary>,
     lines: &mut io::Lines<io::StdinLock<'_>>,
     stdout: &io::Stdout,
 ) -> bool {
     // The registry lives for the duration of this function,
-    // sharing the 'db lifetime with the database reference.
-    let mut registry = TypeRegistry::new(db.project().program(db));
+    // sharing the 'db lifetime with the database reference. When a first-party
+    // boundary was supplied at initialize, classes outside it come back as
+    // `classRef`; otherwise every class is fully expanded (default behavior).
+    let program = db.project().program(db);
+    let mut registry = match boundary {
+        Some(b) => TypeRegistry::with_boundary(program, b),
+        None => TypeRegistry::new(program),
+    };
 
     loop {
         let Some(line) = read_line(lines) else {
@@ -282,6 +291,14 @@ fn run_session(
             }
             "getTypeRegistry" => {
                 let response = handle_get_type_registry(&request, &registry);
+                write_response(stdout, &response);
+            }
+            "getLibraryApi" => {
+                let response = handle_get_library_api(&request, db, project_root);
+                write_response(stdout, &response);
+            }
+            "getStdlibApi" => {
+                let response = handle_get_stdlib_api(&request, db);
                 write_response(stdout, &response);
             }
             "shutdown" => {
@@ -342,9 +359,22 @@ struct ProjectRoot {
     canonical: SystemPathBuf,
 }
 
+impl ProjectRoot {
+    /// Spells `requested` from the root the module resolver sees. A path under the
+    /// root as given moves onto the canonical root, and a relative path is read
+    /// against it.
+    fn absolute(&self, requested: &SystemPath) -> SystemPathBuf {
+        match requested.strip_prefix(&self.given) {
+            Ok(relative) => self.canonical.join(relative),
+            Err(_) if requested.is_absolute() => requested.to_path_buf(),
+            Err(_) => self.canonical.join(requested),
+        }
+    }
+}
+
 fn do_initialize(
     request: &JsonRpcRequest,
-) -> Result<(ProjectDatabase, ProjectRoot), JsonRpcResponse> {
+) -> Result<(ProjectDatabase, ProjectRoot, Option<Boundary>), JsonRpcResponse> {
     let params: InitializeParams = serde_json::from_value(request.params.clone()).map_err(|e| {
         JsonRpcResponse::error(request.id.clone(), -32602, format!("Invalid params: {e}"))
     })?;
@@ -356,14 +386,26 @@ fn do_initialize(
             format!("Failed to initialize: {e}"),
         )
     })?;
+    let project_root = ProjectRoot {
+        given: SystemPathBuf::from(params.project_root.as_str()),
+        canonical,
+    };
 
-    Ok((
-        db,
-        ProjectRoot {
-            given: SystemPathBuf::from(params.project_root.as_str()),
-            canonical,
-        },
-    ))
+    // Optional first-party boundary for the session's getTypes registry.
+    // `firstPartyRoot` takes precedence; `firstPartyModules` is ignored when it
+    // is set. With neither, there is no boundary (classes are fully expanded).
+    let boundary = if let Some(root) = &params.first_party_root {
+        let root = project_root.absolute(SystemPath::new(root));
+        Some(under_roots(&db, &[root]))
+    } else if !params.first_party_modules.is_empty() {
+        Some(Boundary::Modules(
+            params.first_party_modules.into_iter().collect(),
+        ))
+    } else {
+        None
+    };
+
+    Ok((db, project_root, boundary))
 }
 
 /// The file to infer types for, taking the spelling of `absolute` that the module
@@ -389,6 +431,20 @@ fn belongs_to_a_module(db: &ProjectDatabase, file: File) -> bool {
     ty_module_resolver::file_to_module(db, resolver_file).is_some()
 }
 
+/// A boundary over `roots`, spelled both canonically and as given. `resolve_file`
+/// keeps the symlinked spelling of a file only that spelling makes importable.
+fn under_roots(db: &ProjectDatabase, roots: &[SystemPathBuf]) -> Boundary {
+    let mut spellings = Vec::new();
+    for root in roots {
+        let canonical = project::canonical(db.system(), root);
+        if canonical != *root {
+            spellings.push(canonical);
+        }
+        spellings.push(root.clone());
+    }
+    Boundary::UnderRoots(spellings)
+}
+
 fn handle_get_types<'db>(
     request: &JsonRpcRequest,
     db: &'db ProjectDatabase,
@@ -407,11 +463,7 @@ fn handle_get_types<'db>(
     };
 
     let requested = SystemPath::new(&params.file);
-    let absolute = match requested.strip_prefix(&project_root.given) {
-        Ok(relative) => project_root.canonical.join(relative),
-        Err(_) if requested.is_absolute() => requested.to_path_buf(),
-        Err(_) => project_root.canonical.join(requested),
-    };
+    let absolute = project_root.absolute(requested);
 
     let file = match resolve_file(db, &absolute) {
         Ok(f) => f,
@@ -457,5 +509,111 @@ fn handle_get_type_registry(
         types: registry.all_descriptors(),
     };
 
+    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+}
+
+fn handle_get_library_api(
+    request: &JsonRpcRequest,
+    db: &ProjectDatabase,
+    project_root: &ProjectRoot,
+) -> JsonRpcResponse {
+    let params: GetLibraryApiParams = match serde_json::from_value(request.params.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            return JsonRpcResponse::error(
+                request.id.clone(),
+                -32602,
+                format!("Invalid params: {e}"),
+            );
+        }
+    };
+
+    let roots: Vec<SystemPathBuf> = params
+        .root
+        .iter()
+        .chain(params.roots.iter())
+        .map(|root| project_root.absolute(SystemPath::new(root)))
+        .collect();
+    if roots.is_empty() {
+        return JsonRpcResponse::error(
+            request.id.clone(),
+            -32602,
+            "Invalid params: one of `root` or `roots` is required".to_string(),
+        );
+    }
+
+    let visibility = library::Visibility {
+        include_private_modules: params.include_private_modules,
+        include_non_exported_symbols: params.include_non_exported_symbols,
+    };
+
+    // Use a fresh, boundary-scoped registry per call (not the session registry):
+    // boundary state is request-scoped, and library extraction must not share or
+    // pollute the session's getTypes type IDs.
+    let program = db.project().program(db);
+    let mut registry = TypeRegistry::with_boundary(program, under_roots(db, &roots));
+    let modules = match library::extract_library_api(db, program, &roots, visibility, &mut registry)
+    {
+        Ok(m) => m,
+        Err(e) => {
+            return JsonRpcResponse::error(
+                request.id.clone(),
+                -32000,
+                format!("Failed to extract library API: {e}"),
+            );
+        }
+    };
+
+    let mut types = registry.all_descriptors();
+    if !params.include_display {
+        for desc in types.values_mut() {
+            desc.strip_display();
+        }
+    }
+
+    let response = GetLibraryApiResult { modules, types };
+    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+}
+
+fn handle_get_stdlib_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> JsonRpcResponse {
+    let params: GetStdlibApiParams = match serde_json::from_value(request.params.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            return JsonRpcResponse::error(
+                request.id.clone(),
+                -32602,
+                format!("Invalid params: {e}"),
+            );
+        }
+    };
+
+    let requested: rustc_hash::FxHashSet<String> = params.modules.into_iter().collect();
+    // The boundary compares top-level names, so `os.path` would select nothing.
+    if let Some(dotted) = requested.iter().find(|name| name.contains('.')) {
+        return JsonRpcResponse::error(
+            request.id.clone(),
+            -32602,
+            format!("Invalid params: `modules` takes top-level module names, got `{dotted}`"),
+        );
+    }
+    // A subset request makes everything outside it a classRef; an empty request
+    // means all stdlib is local, so no boundary cut is needed (full expansion).
+    let program = db.project().program(db);
+    let mut registry = if requested.is_empty() {
+        TypeRegistry::new(program)
+    } else {
+        TypeRegistry::with_boundary_modules(program, requested.clone())
+    };
+
+    let modules = library::extract_stdlib_api(db, program, &requested, &mut registry);
+
+    let mut types = registry.all_descriptors();
+    if !params.include_display {
+        for desc in types.values_mut() {
+            desc.strip_display();
+        }
+    }
+
+    let response = GetLibraryApiResult { modules, types };
     JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
 }

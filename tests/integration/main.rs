@@ -3642,14 +3642,18 @@ fn test_class_members_list_each_name_once_with_the_attributes_its_methods_assign
 
 #[test]
 fn read_files_name_what_inference_read_and_not_the_rest_of_a_search_root() {
-    // Indexing the project reads every file under its root, so the file left unread
-    // sits in a search root outside it.
+    // Indexing the project reads every Python file under its root, so the file left
+    // unread sits in a search root outside it.
     let dir = create_test_project(&[
         (
             "proj/ty.toml",
             "[environment]\nextra-paths = [\"../libs\"]\n",
         ),
         ("proj/main.py", "from used import x\ny = x\n"),
+        (
+            "proj/nb.ipynb",
+            r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#,
+        ),
         ("libs/used.py", "x: int = 1\n"),
         ("libs/unused.py", "z: int = 2\n"),
     ]);
@@ -3658,14 +3662,19 @@ fn read_files_name_what_inference_read_and_not_the_rest_of_a_search_root() {
     let responses = run_session(&[
         &initialize_request(root.join("proj").to_str().unwrap(), 1),
         &get_types_request("main.py", 2),
-        &get_read_files_request(3),
+        &get_types_request("nb.ipynb", 3),
+        &get_read_files_request(4),
         &shutdown_request(99),
     ]);
 
     let read_files: Vec<String> =
-        serde_json::from_value(responses[2]["result"]["readFiles"].clone()).unwrap();
+        serde_json::from_value(responses[3]["result"]["readFiles"].clone()).unwrap();
     let path = |p: &str| root.join(p).to_str().unwrap().to_string();
     assert!(read_files.contains(&path("proj/ty.toml")), "{read_files:?}");
+    assert!(
+        read_files.contains(&path("proj/nb.ipynb")),
+        "{read_files:?}"
+    );
     assert!(read_files.contains(&path("libs/used.py")), "{read_files:?}");
     assert!(
         !read_files.contains(&path("libs/unused.py")),

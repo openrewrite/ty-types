@@ -124,7 +124,7 @@ Returns:
 Returns every file whose content the session has read since `initialize`, including through requests that failed. Takes no parameters. The list holds:
 
 - the configuration files found — a path ty tried and found missing is not listed;
-- every file under the project root, each read when ty indexes the project for PEP 723 script metadata;
+- every Python file under the project root that the project's `src` settings and ignore files admit, each read when ty indexes the project for PEP 723 script metadata — a notebook is read only when a request names it;
 - each source, stub, `py.typed` and `.pth` file reached through the search roots.
 
 Returns:

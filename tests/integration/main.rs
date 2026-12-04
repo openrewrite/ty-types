@@ -710,6 +710,40 @@ fn test_specialized_return_type() {
 }
 
 #[test]
+fn call_signature_is_the_overload_the_call_matches() {
+    let dir = create_test_project(&[(
+        "o.py",
+        "from typing import overload\n\
+         @overload\n\
+         def conv(x: int) -> str: ...\n\
+         @overload\n\
+         def conv(x: str) -> int: ...\n\
+         def conv(x): return x\n\
+         conv(\"1\")\n",
+    )]);
+
+    let responses = run_session(&[
+        &initialize_request(dir.path().to_str().unwrap(), 1),
+        &get_types_request("o.py", 2),
+        &shutdown_request(99),
+    ]);
+
+    let result = &responses[1]["result"];
+    let nodes: Vec<NodeInfo> = serde_json::from_value(result["nodes"].clone()).unwrap();
+    let types: TypeMap = serde_json::from_value(result["types"].clone()).unwrap();
+    let class_name = |id: u32| types[&id.to_string()]["className"].clone();
+
+    let call_sig = nodes
+        .iter()
+        .find(|n| n.node_kind == "ExprCall")
+        .and_then(|n| n.call_signature.as_ref())
+        .expect("conv(\"1\") should have a call signature");
+
+    assert_eq!(class_name(call_sig.parameters[0].type_id.unwrap()), "str");
+    assert_eq!(class_name(call_sig.return_type_id.unwrap()), "int");
+}
+
+#[test]
 fn test_instance_supertypes() {
     let dir = create_test_project(&[(
         "inh.py",

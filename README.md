@@ -23,7 +23,7 @@ Pass one or more Python files as arguments. The output is a single JSON object w
 ty-types app.py utils.py --project-root /path/to/project
 ```
 
-If `--project-root` is omitted, it defaults to the parent directory of the first file. Pass `--bindings` to attach a [`BindingInfo`](#bindinginfo) to each name and attribute reference.
+If `--project-root` is omitted, it defaults to the parent directory of the first file. Pass `--bindings` to attach a [`BindingInfo`](#bindinginfo) to each name and attribute reference, or `--symbols` for its [symbol](#symbols) form, which adds a `symbols` table to the output.
 
 A file whose inference panics is reported on stderr and omitted from `files`; the remaining files are still analyzed, and the exit status is non-zero. The JSON on stdout is complete for the files that did resolve, so a caller reads the status to tell a partial run from a complete one.
 
@@ -95,15 +95,19 @@ Infers types for a Python file and returns the typed AST nodes plus any new type
 | `params.file` | `string` | | File path (absolute or relative to project root) |
 | `params.includeDisplay` | `boolean` | `true` | Include human-readable `display` strings on type descriptors |
 | `params.includeBindings` | `boolean` | `false` | Include a `binding` on each name and attribute reference. Costs roughly 10% inference time and 17% payload |
+| `params.includeSymbols` | `boolean` | `false` | Implies `includeBindings`, and reports each binding as a symbol id described in `symbols`. See [Symbols](#symbols) |
 
 Returns:
 
 ```json
 {
   "nodes": [ <NodeAttribution>, ... ],
-  "types": { "<TypeId>": <TypeDescriptor>, ... }
+  "types": { "<TypeId>": <TypeDescriptor>, ... },
+  "symbols": { "<SymbolId>": <SymbolInfo>, ... }
 }
 ```
+
+`symbols` is present only under `includeSymbols`, and then always, if only as `{}`.
 
 ty's inference panics on some inputs (e.g. [astral-sh/ty#4454](https://github.com/astral-sh/ty/issues/4454)). Such a file answers with a JSON-RPC error of code `-32001` naming the file and the panic, and the session stays usable — later requests are unaffected, and types already registered reach the client with the next successful response.
 
@@ -198,7 +202,7 @@ Each entry in the `nodes` array represents a typed AST node:
 | `nodeKind` | `string` | AST node kind (see below) |
 | `typeId` | `integer \| null` | Reference into the type registry |
 | `callSignature` | `CallSignatureInfo \| null` | Present only on `ExprCall` nodes |
-| `binding` | `BindingInfo` | On `ExprName` and `ExprAttribute` nodes under `includeBindings`, where the reference resolves *(omitted otherwise)* |
+| `binding` | `BindingInfo` | On `ExprName` and `ExprAttribute` nodes under `includeBindings` or `includeSymbols`, where the reference resolves, and on `Parameter` and `ParameterWithDefault` nodes under `includeSymbols` *(omitted otherwise)* |
 
 **Node kinds:** `StmtFunctionDef`, `StmtClassDef`, `StmtAssign`, `StmtFor`, `StmtWith`, `ExprCall`, `ExprBoolOp`, `ExprBinOp`, `ExprUnaryOp`, `ExprLambda`, `ExprIf`, `ExprDict`, `ExprSet`, `ExprListComp`, `ExprSetComp`, `ExprDictComp`, `ExprGenerator`, `ExprAwait`, `ExprYield`, `ExprYieldFrom`, `ExprCompare`, `ExprFString`, `ExprTString`, `ExprStringLiteral`, `ExprBytesLiteral`, `ExprNumberLiteral`, `ExprBooleanLiteral`, `ExprNoneLiteral`, `ExprEllipsisLiteral`, `ExprAttribute`, `ExprSubscript`, `ExprStarred`, `ExprName`, `ExprList`, `ExprTuple`, `ExprSlice`, `Parameter`, `ParameterWithDefault`, `Alias`
 
@@ -240,6 +244,34 @@ A reference resolves when the binding is a function, class, type alias, or plain
 A name bound more than once resolves to the binding that reaches the reference. Where module `m` imports `f` from `a`, calls it, then defines its own `f` and calls that, the first call reports `a.f` and the second `m.f`.
 
 A symbol bound in more than one branch of a conditional import resolves to the branch whose type was inferred at the reference. Where the branches declare the same type, the choice among them is arbitrary.
+
+### Symbols
+
+Under `includeSymbols`, a binding names a variable rather than describing it: `{"symbolId": 7}`. The `symbols` table of the response describes each id:
+
+```json
+{
+  "7": {
+    "name": "a",
+    "definedIn": "m",
+    "qualifiedName": "m.<locals of function 'f'>.a"
+  }
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | The variable's name |
+| `definedIn` | `string` | Module holding the variable, as in `BindingInfo`. Absent for a file that resolves to no module, such as `my-script.py` |
+| `qualifiedName` | `string` | As in `BindingInfo`. Absent with `definedIn` |
+
+An id stands for a variable, not an assignment: two references share an id exactly when they read the same variable, whichever assignment reaches each. `x = 1` and `x = 2` in one scope are one variable. Two functions' locals named `r` are two, even where their `qualifiedName`s coincide, as for a property's getter and setter. Key a variable by its id, not by `qualifiedName`.
+
+Ids hold for the session. Like a type descriptor, a symbol is described only in the first response that mentions it, so a client keeps the table it has received.
+
+Every kind of variable resolves: parameters, loop and `with` and `except` targets, walrus and comprehension variables, and match captures, besides what `BindingInfo` covers. A parameter's declaration node carries the same id as its uses. A `global` or `nonlocal` name, and a closure's read of an enclosing variable, get the id of the scope that owns the variable. An attribute assigned only in a method body (`self.x = ...`) is no variable and has no binding. Where the class body also binds `x`, `self.x`, `obj.x` and `C.x` all name that class variable.
+
+Over a 71-file project, a symbol binding with its share of the table costs about 63 bytes against 120 for a `BindingInfo`. `includeSymbols` reports 75% more bindings than `includeBindings` and still adds slightly less payload: 19% over no bindings, against 20%.
 
 ### CallSignatureInfo
 

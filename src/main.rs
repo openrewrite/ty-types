@@ -6,11 +6,13 @@ mod project;
 mod protocol;
 mod reads;
 mod registry;
+mod symbols;
 
 use std::io::{self, BufRead, Write};
 use std::panic::AssertUnwindSafe;
 use std::process;
 
+use collector::BindingMode;
 use protocol::{
     CliResult, GetLibraryApiParams, GetLibraryApiResult, GetReadFilesResult, GetStdlibApiParams,
     GetTypeRegistryResult, GetTypesParams, GetTypesResult, InitializeParams, InitializeResult,
@@ -21,6 +23,7 @@ use registry::{Boundary, TypeRegistry};
 use ruff_db::Db as _;
 use ruff_db::files::{File, FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use symbols::SymbolRegistry;
 use ty_module_resolver::ResolverFile;
 use ty_project::{Db as _, ProjectDatabase};
 use ty_python_core::ProgramFile;
@@ -31,6 +34,7 @@ fn main() {
 
     let mut serve = false;
     let mut bindings = false;
+    let mut symbols = false;
     let mut project_root: Option<String> = None;
     let mut file_paths: Vec<String> = Vec::new();
 
@@ -39,6 +43,7 @@ fn main() {
         match args[i].as_str() {
             "--serve" => serve = true,
             "--bindings" => bindings = true,
+            "--symbols" => symbols = true,
             "--project-root" => {
                 i += 1;
                 if i >= args.len() {
@@ -64,10 +69,10 @@ fn main() {
         process::exit(1);
     }
 
-    if serve && bindings {
+    if serve && (bindings || symbols) {
         eprintln!(
-            "Error: --bindings applies to one-shot mode; \
-             pass includeBindings on each getTypes request instead"
+            "Error: --bindings and --symbols apply to one-shot mode; \
+             pass includeBindings or includeSymbols on each getTypes request instead"
         );
         process::exit(1);
     }
@@ -75,7 +80,7 @@ fn main() {
     if serve {
         run_serve();
     } else if !file_paths.is_empty() {
-        run_oneshot(&file_paths, project_root.as_deref(), bindings);
+        run_oneshot(&file_paths, project_root.as_deref(), bindings, symbols);
     } else {
         print_usage();
         process::exit(1);
@@ -93,10 +98,16 @@ fn print_usage() {
     eprintln!("Options:");
     eprintln!("  --project-root DIR   Override project root (defaults to first FILE's parent)");
     eprintln!("  --bindings           Report where each referenced symbol is bound");
+    eprintln!("  --symbols            Report each binding as a symbol id, described in `symbols`");
 }
 
 /// One-shot mode: infer types for one or more files and print JSON to stdout.
-fn run_oneshot(file_args: &[String], project_root_arg: Option<&str>, bindings: bool) {
+fn run_oneshot(
+    file_args: &[String],
+    project_root_arg: Option<&str>,
+    bindings: bool,
+    symbols: bool,
+) {
     let first_absolute = std::fs::canonicalize(&file_args[0]).unwrap_or_else(|e| {
         eprintln!("Error: cannot resolve '{}': {e}", file_args[0]);
         process::exit(1);
@@ -124,6 +135,8 @@ fn run_oneshot(file_args: &[String], project_root_arg: Option<&str>, bindings: b
 
     let program = db.project().program(&db);
     let mut registry = TypeRegistry::new(program);
+    let mut symbol_registry = symbols.then(SymbolRegistry::default);
+    let mut symbol_table = symbols.then(std::collections::HashMap::new);
     let mut files = std::collections::HashMap::new();
     let mut skipped = 0usize;
 
@@ -144,11 +157,21 @@ fn run_oneshot(file_args: &[String], project_root_arg: Option<&str>, bindings: b
 
         let program_file = ProgramFile::new(&db, file, program);
         let registry = &mut registry;
+        let mode = match symbol_registry.as_mut() {
+            Some(symbol_registry) => BindingMode::Symbols(symbol_registry),
+            None if bindings => BindingMode::Named,
+            None => BindingMode::Off,
+        };
         let collect =
-            AssertUnwindSafe(|| collector::collect_types(&db, program_file, registry, bindings));
+            AssertUnwindSafe(|| collector::collect_types(&db, program_file, registry, mode));
         match collector::catch_collect(sys_path.as_str(), collect) {
             Ok(result) => {
                 files.insert(sys_path.as_str().to_string(), result.nodes);
+                if let (Some(table), Some(new_symbols)) =
+                    (symbol_table.as_mut(), result.new_symbols)
+                {
+                    table.extend(new_symbols);
+                }
             }
             Err(message) => {
                 eprintln!("warning: {message}");
@@ -160,6 +183,7 @@ fn run_oneshot(file_args: &[String], project_root_arg: Option<&str>, bindings: b
     let output = CliResult {
         files,
         types: registry.all_descriptors(),
+        symbols: symbol_table,
     };
 
     serde_json::to_writer_pretty(io::stdout().lock(), &output).unwrap_or_else(|e| {
@@ -266,6 +290,7 @@ fn run_session(
         Some(b) => TypeRegistry::with_boundary(program, b),
         None => TypeRegistry::new(program),
     };
+    let mut symbols = SymbolRegistry::default();
 
     loop {
         let Some(line) = read_line(lines) else {
@@ -289,7 +314,8 @@ fn run_session(
 
         match request.method.as_str() {
             "getTypes" => {
-                let response = handle_get_types(&request, db, project_root, &mut registry);
+                let response =
+                    handle_get_types(&request, db, project_root, &mut registry, &mut symbols);
                 write_response(stdout, &response);
             }
             "getTypeRegistry" => {
@@ -458,6 +484,7 @@ fn handle_get_types<'db>(
     db: &'db ProjectDatabase,
     project_root: &ProjectRoot,
     registry: &mut TypeRegistry<'db>,
+    symbols: &mut SymbolRegistry,
 ) -> JsonRpcResponse {
     let params: GetTypesParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
@@ -484,9 +511,14 @@ fn handle_get_types<'db>(
         }
     };
     let program_file = ProgramFile::new(db, file, db.project().program(db));
-    let include_bindings = params.include_bindings;
-    let collect =
-        AssertUnwindSafe(|| collector::collect_types(db, program_file, registry, include_bindings));
+    let mode = if params.include_symbols {
+        BindingMode::Symbols(symbols)
+    } else if params.include_bindings {
+        BindingMode::Named
+    } else {
+        BindingMode::Off
+    };
+    let collect = AssertUnwindSafe(|| collector::collect_types(db, program_file, registry, mode));
     let result = match collector::catch_collect(file.path(db).as_str(), collect) {
         Ok(result) => result,
         Err(message) => {
@@ -504,6 +536,7 @@ fn handle_get_types<'db>(
     let response = GetTypesResult {
         nodes: result.nodes,
         types,
+        symbols: result.new_symbols,
     };
 
     JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())

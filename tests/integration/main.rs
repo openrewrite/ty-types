@@ -3070,6 +3070,280 @@ fn test_bindings_are_omitted_unless_requested() {
         nodes.iter().all(|n| n.get("binding").is_none()),
         "binding should be absent without includeBindings"
     );
+    assert!(responses[1]["result"].get("symbols").is_none());
+}
+
+fn get_types_with_symbols_request(file: &str, id: u64) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "getTypes",
+        "params": {"file": file, "includeSymbols": true},
+        "id": id
+    })
+    .to_string()
+}
+
+/// One `getTypes` result per file in `requested`, all from one session under
+/// `includeSymbols`, each paired with the file's source.
+fn symbol_results(files: &[(&str, &str)], requested: &[&str]) -> Vec<(String, serde_json::Value)> {
+    let dir = create_test_project(files);
+    let mut requests = vec![initialize_request(dir.path().to_str().unwrap(), 1)];
+    for (i, file) in requested.iter().enumerate() {
+        requests.push(get_types_with_symbols_request(file, i as u64 + 2));
+    }
+    requests.push(shutdown_request(99));
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let responses = run_session(&requests);
+    requested
+        .iter()
+        .enumerate()
+        .map(|(i, file)| {
+            let source = std::fs::read_to_string(dir.path().join(file)).unwrap();
+            (source, responses[i + 1]["result"].clone())
+        })
+        .collect()
+}
+
+/// The `symbolId` bound at every node of `node_kind` spelled `text`, in source
+/// order; `None` where the node has none.
+fn symbol_ids(
+    (source, result): &(String, serde_json::Value),
+    node_kind: &str,
+    text: &str,
+) -> Vec<Option<u64>> {
+    result["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["nodeKind"] == node_kind
+                && &source
+                    [n["start"].as_u64().unwrap() as usize..n["end"].as_u64().unwrap() as usize]
+                    == text
+        })
+        .map(|n| n["binding"]["symbolId"].as_u64())
+        .collect()
+}
+
+/// Asserts every `ExprName` spelled `name` binds one symbol, and returns its id.
+fn one_symbol(result: &(String, serde_json::Value), name: &str) -> u64 {
+    let ids = symbol_ids(result, "ExprName", name);
+    assert!(!ids.is_empty(), "no ExprName spelled {name:?}");
+    let first = ids[0].unwrap_or_else(|| panic!("{name:?} has no symbolId"));
+    assert_eq!(ids, vec![Some(first); ids.len()], "references to {name:?}");
+    first
+}
+
+fn symbol_entry(result: &(String, serde_json::Value), id: u64) -> serde_json::Value {
+    result.1["symbols"][id.to_string()].clone()
+}
+
+#[test]
+fn a_parameter_declaration_and_its_uses_share_one_symbol() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            "def f(a, b=1):\n    return a + b\n\nlam = lambda c: c\n",
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+
+    let a = one_symbol(m, "a");
+    let b = one_symbol(m, "b");
+    let c = one_symbol(m, "c");
+    assert_ne!(a, b);
+    assert_eq!(symbol_ids(m, "Parameter", "a"), [Some(a)]);
+    assert_eq!(symbol_ids(m, "Parameter", "b"), [Some(b)]);
+    assert_eq!(symbol_ids(m, "ParameterWithDefault", "b=1"), [Some(b)]);
+    assert_eq!(symbol_ids(m, "Parameter", "c"), [Some(c)]);
+    assert_eq!(
+        symbol_entry(m, a),
+        serde_json::json!({
+            "name": "a",
+            "definedIn": "m",
+            "qualifiedName": "m.<locals of function 'f'>.a"
+        }),
+    );
+}
+
+#[test]
+fn every_kind_of_local_binding_gets_a_symbol() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "def f(items, ctx, subject):\n",
+                "    for item in items:\n",
+                "        print(item)\n",
+                "    with ctx as handle:\n",
+                "        print(handle)\n",
+                "    try:\n",
+                "        pass\n",
+                "    except ValueError as err:\n",
+                "        print(err)\n",
+                "    if (size := len(items)):\n",
+                "        print(size)\n",
+                "    print([elem for elem in items])\n",
+                "    match subject:\n",
+                "        case [captured]:\n",
+                "            print(captured)\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for name in ["item", "handle", "err", "size", "elem", "captured"] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id)["name"], name);
+    }
+}
+
+#[test]
+fn same_named_locals_of_a_getter_and_setter_get_different_symbols() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "class C:\n",
+                "    @property\n",
+                "    def value(self):\n",
+                "        r = 1\n",
+                "        return r\n",
+                "\n",
+                "    @value.setter\n",
+                "    def value(self, v):\n",
+                "        r = v\n",
+                "        print(r)\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let ids = symbol_ids(&results[0], "ExprName", "r");
+    let (getter, setter) = (ids[0].unwrap(), ids[2].unwrap());
+    assert_ne!(getter, setter);
+    assert_eq!(
+        ids,
+        [Some(getter), Some(getter), Some(setter), Some(setter)]
+    );
+}
+
+#[test]
+fn a_closure_read_gets_the_enclosing_functions_symbol() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            "def outer():\n    v = 1\n    def inner():\n        return v\n    return inner\n",
+        )],
+        &["m.py"],
+    );
+    one_symbol(&results[0], "v");
+}
+
+#[test]
+fn an_imported_name_gets_the_defining_modules_symbol_once_per_session() {
+    let results = symbol_results(
+        &[
+            ("a.py", "X = 1\n"),
+            ("m.py", "from a import X\n\nprint(X)\n"),
+        ],
+        &["m.py", "a.py"],
+    );
+    let (m, a) = (&results[0], &results[1]);
+
+    let x = one_symbol(m, "X");
+    assert_eq!(
+        symbol_entry(m, x),
+        serde_json::json!({"name": "X", "definedIn": "a", "qualifiedName": "a.X"}),
+    );
+    assert_eq!(one_symbol(a, "X"), x);
+    assert!(
+        a.1["symbols"].get(x.to_string()).is_none(),
+        "a symbol already sent in this session is not sent again"
+    );
+}
+
+#[test]
+fn a_class_body_self_assignment_reads_the_module_and_binds_the_class() {
+    let results = symbol_results(&[("m.py", "x = 0\n\nclass K:\n    x = x\n")], &["m.py"]);
+    let m = &results[0];
+    // Targets precede values in source order: the module `x`, then the class
+    // body's target, then its value.
+    let ids = symbol_ids(m, "ExprName", "x");
+    let (module, class) = (ids[0].unwrap(), ids[1].unwrap());
+    assert_ne!(module, class);
+    assert_eq!(ids, [Some(module), Some(class), Some(module)]);
+    assert_eq!(symbol_entry(m, class)["qualifiedName"], "m.K.x");
+}
+
+#[test]
+fn a_global_or_nonlocal_name_gets_the_owning_scopes_symbol() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "CACHE = None\n",
+                "\n",
+                "def load():\n",
+                "    global CACHE\n",
+                "    CACHE = 1\n",
+                "    return CACHE\n",
+                "\n",
+                "def outer():\n",
+                "    n = 0\n",
+                "    def bump():\n",
+                "        nonlocal n\n",
+                "        n += 1\n",
+                "        return n\n",
+                "    return n\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+    let cache = one_symbol(m, "CACHE");
+    assert_eq!(symbol_entry(m, cache)["qualifiedName"], "m.CACHE");
+    one_symbol(m, "n");
+}
+
+#[test]
+fn a_file_outside_any_module_still_gets_symbols() {
+    let results = symbol_results(&[("my-script.py", "x = 1\nprint(x)\n")], &["my-script.py"]);
+    let script = &results[0];
+    let x = one_symbol(script, "x");
+    assert_eq!(symbol_entry(script, x), serde_json::json!({"name": "x"}));
+}
+
+#[test]
+fn one_shot_symbols_takes_precedence_over_bindings() {
+    let dir = create_test_project(&[("m.py", "x = 1\nprint(x)\n")]);
+    let root = dir.path().to_str().unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ty-types"))
+        .args([&format!("{root}/m.py"), "--bindings", "--symbols"])
+        .output()
+        .expect("failed to run ty-types");
+    assert!(output.status.success());
+
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let nodes = parsed["files"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let ids: Vec<_> = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["nodeKind"] == "ExprName" && n["start"] == 0)
+        .map(|n| n["binding"]["symbolId"].as_u64().expect("a symbol binding"))
+        .collect();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(
+        parsed["symbols"][ids[0].to_string()]["qualifiedName"],
+        "m.x"
+    );
 }
 
 #[test]

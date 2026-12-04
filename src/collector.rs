@@ -9,8 +9,9 @@ use ruff_text_size::Ranged;
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
-use ty_python_core::place_table;
+use ty_python_core::scope::NodeWithScopeKind;
 use ty_python_core::symbol::ScopedSymbolId;
+use ty_python_core::{place_table, semantic_index};
 use ty_python_semantic::types::call::CallArguments;
 use ty_python_semantic::types::call::bind::CheckTypesMode;
 use ty_python_semantic::types::constraints::ConstraintSetBuilder;
@@ -696,8 +697,9 @@ fn describe_symbol<'db>(
     let defined_in = (!unfollowed_import)
         .then(|| module_name_of(db, env, definition.file(db)))
         .flatten();
-    let qualified_name = defined_in.is_some().then(|| {
-        let mut components = qualified_name_components_from_scope(db, scope);
+    let qualified_name = defined_in.as_ref().map(|module| {
+        let mut components = vec![module.clone()];
+        components.extend(symbol_scope_components(db, definition));
         components.push(name.clone());
         components.join(".")
     });
@@ -706,6 +708,59 @@ fn describe_symbol<'db>(
         defined_in,
         qualified_name,
     }
+}
+
+/// The scopes between the module and the variable `definition` binds, outermost
+/// first. Class and function scopes read as ty spells them in `qualifiedName`.
+/// A type-params scope reads only for its own type params, since it also encloses
+/// the generic class's or function's body, whose names ty spells without it.
+fn symbol_scope_components<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Vec<String> {
+    let module = ruff_db::parsed::parsed_module(db, definition.python_file(db)).load(db);
+    let index = semantic_index(db, definition.program_file(db));
+    let own = definition.file_scope(db);
+    let mut components: Vec<String> = index
+        .ancestor_scopes(own)
+        .filter_map(|(id, scope)| match scope.node() {
+            NodeWithScopeKind::Module | NodeWithScopeKind::TypeAlias(_) => None,
+            NodeWithScopeKind::Class(class) => Some(class.node(&module).name.to_string()),
+            NodeWithScopeKind::Function(function) => Some(format!(
+                "<locals of function '{}'>",
+                function.node(&module).name
+            )),
+            NodeWithScopeKind::Lambda(_) => Some("<locals of lambda>".to_string()),
+            NodeWithScopeKind::ListComprehension(_) => {
+                Some("<locals of list comprehension>".to_string())
+            }
+            NodeWithScopeKind::SetComprehension(_) => {
+                Some("<locals of set comprehension>".to_string())
+            }
+            NodeWithScopeKind::DictComprehension(_) => {
+                Some("<locals of dict comprehension>".to_string())
+            }
+            NodeWithScopeKind::GeneratorExpression(_) => {
+                Some("<locals of generator expression>".to_string())
+            }
+            _ if id != own => None,
+            NodeWithScopeKind::ClassTypeParameters(class) => Some(format!(
+                "<type params of class '{}'>",
+                class.node(&module).name
+            )),
+            NodeWithScopeKind::FunctionTypeParameters(function) => Some(format!(
+                "<type params of function '{}'>",
+                function.node(&module).name
+            )),
+            NodeWithScopeKind::TypeAliasTypeParameters(alias) => {
+                let alias = alias.node(&module);
+                let name = alias
+                    .name
+                    .as_name_expr()
+                    .map_or("", |name| name.id.as_str());
+                Some(format!("<type params of type alias '{name}'>"))
+            }
+        })
+        .collect();
+    components.reverse();
+    components
 }
 
 fn expr_kind_name(expr: &ast::Expr) -> &'static str {

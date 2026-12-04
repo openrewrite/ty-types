@@ -263,7 +263,7 @@ Under `includeSymbols`, a binding names a variable rather than describing it: `{
 |---|---|---|
 | `name` | `string` | The variable's name |
 | `definedIn` | `string` | Module holding the variable, as in `BindingInfo`. Absent for a file that resolves to no module, such as `my-script.py`, and for an import ty cannot follow |
-| `qualifiedName` | `string` | As in `BindingInfo`. Absent with `definedIn` |
+| `qualifiedName` | `string` | As in `BindingInfo`, with lambda and comprehension scopes spelled too, and a type param's own scope: `m.<locals of lambda>.c`, `m.<locals of list comprehension>.x`, `m.<type params of class 'C'>.T`. Absent with `definedIn` |
 
 An id stands for a variable, not an assignment: two references share an id exactly when they read the same variable, whichever assignment reaches each, except for an import ty cannot follow, described below. `x = 1` and `x = 2` in one scope are one variable. Two functions' locals named `r` are two, even where their `qualifiedName`s coincide, as for a property's getter and setter. Key a variable by its id, not by `qualifiedName`.
 

@@ -3349,6 +3349,42 @@ fn a_file_outside_any_module_still_gets_symbols() {
 }
 
 #[test]
+fn a_symbol_in_a_lambda_comprehension_or_type_params_scope_names_that_scope() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "lam = lambda c: [x for x in c]\n",
+                "s = {e for e in lam([])}\n",
+                "d = {k: 1 for k in s}\n",
+                "g = (y for y in d)\n",
+                "def f[T](a: T) -> T:\n",
+                "    return a\n",
+                "class C[U]:\n",
+                "    item: U\n",
+                "type A[V] = list[V]\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for (name, expected) in [
+        ("c", "m.<locals of lambda>.c"),
+        ("x", "m.<locals of lambda>.<locals of list comprehension>.x"),
+        ("e", "m.<locals of set comprehension>.e"),
+        ("k", "m.<locals of dict comprehension>.k"),
+        ("y", "m.<locals of generator expression>.y"),
+        ("T", "m.<type params of function 'f'>.T"),
+        ("a", "m.<locals of function 'f'>.a"),
+        ("U", "m.<type params of class 'C'>.U"),
+        ("V", "m.<type params of type alias 'A'>.V"),
+    ] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id)["qualifiedName"], expected, "{name}");
+    }
+}
+
+#[test]
 fn an_import_ty_cannot_follow_names_no_defining_module() {
     let results = symbol_results(
         &[

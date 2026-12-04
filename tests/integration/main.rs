@@ -3374,22 +3374,30 @@ fn an_import_ty_cannot_follow_names_no_defining_module() {
 }
 
 #[test]
-fn a_name_both_imported_and_declared_is_defined_where_it_is_declared() {
-    // The first reference reaches only the import, so the symbol is first met there.
+fn a_failed_import_and_another_binding_of_the_name_get_separate_symbols() {
     let results = symbol_results(
         &[
             ("lib.py", "def present():\n    return 1\n"),
             (
                 "m.py",
-                "from lib import gone\ngone()\ndef gone():\n    pass\ngone()\n",
+                "from lib import gone\ngone()\ndef f(a=(gone := 1)):\n    pass\ngone\n",
             ),
         ],
         &["m.py"],
     );
     let m = &results[0];
-    let gone = one_symbol(m, "gone");
+    // The call reaches only the import. The walrus target and the last read are the
+    // walrus's, which binds at module scope.
+    let ids = symbol_ids(m, "ExprName", "gone");
+    let (imported, bound) = (ids[0].unwrap(), ids[1].unwrap());
+    assert_ne!(imported, bound);
+    assert_eq!(ids, [Some(imported), Some(bound), Some(bound)]);
     assert_eq!(
-        symbol_entry(m, gone),
+        symbol_entry(m, imported),
+        serde_json::json!({"name": "gone"})
+    );
+    assert_eq!(
+        symbol_entry(m, bound),
         serde_json::json!({"name": "gone", "definedIn": "m", "qualifiedName": "m.gone"}),
     );
 }

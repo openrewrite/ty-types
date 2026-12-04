@@ -262,16 +262,16 @@ Under `includeSymbols`, a binding names a variable rather than describing it: `{
 | Field | Type | Description |
 |---|---|---|
 | `name` | `string` | The variable's name |
-| `definedIn` | `string` | Module holding the variable, as in `BindingInfo`. Absent for a file that resolves to no module, such as `my-script.py`, and for a name its scope only imports |
+| `definedIn` | `string` | Module holding the variable, as in `BindingInfo`. Absent for a file that resolves to no module, such as `my-script.py`, and for an import ty cannot follow |
 | `qualifiedName` | `string` | As in `BindingInfo`. Absent with `definedIn` |
 
-An id stands for a variable, not an assignment: two references share an id exactly when they read the same variable, whichever assignment reaches each. `x = 1` and `x = 2` in one scope are one variable. Two functions' locals named `r` are two, even where their `qualifiedName`s coincide, as for a property's getter and setter. Key a variable by its id, not by `qualifiedName`.
+An id stands for a variable, not an assignment: two references share an id exactly when they read the same variable, whichever assignment reaches each, except for an import ty cannot follow, described below. `x = 1` and `x = 2` in one scope are one variable. Two functions' locals named `r` are two, even where their `qualifiedName`s coincide, as for a property's getter and setter. Key a variable by its id, not by `qualifiedName`.
 
 Ids hold for the session. Like a type descriptor, a symbol is described only in the first response that mentions it, so a client keeps the table it has received.
 
 Every kind of variable resolves: parameters, loop and `with` and `except` targets, walrus and comprehension variables, and match captures, besides what `BindingInfo` covers. A parameter's declaration node carries the same id as its uses. A `global` or `nonlocal` name, and a closure's read of an enclosing variable, get the id of the scope that owns the variable. An attribute assigned only in a method body (`self.x = ...`) is no variable and has no binding. Where the class body also binds `x`, `self.x`, `obj.x` and `C.x` all name that class variable.
 
-A reference to an imported name gets the symbol of the definition the import names. Where ty cannot follow the import (`from lib import gone` with `lib` declaring no `gone`, or `import nosuchmod`), it gets the importing scope's symbol instead, described by `name` alone: an import declares nothing in the scope it stands in. A name the scope also binds some other way — a `def`, a class, an assignment — is that scope's symbol and carries `definedIn` and `qualifiedName`, so in module `m`, `try: from lib import gone` / `except ImportError: def gone(): ...` makes `gone` `m.gone`. Every definition of the name in its scope counts, so the description does not depend on which reference a session meets first.
+A reference to an imported name gets the symbol of the definition the import names. Where ty cannot follow the import (`from lib import gone` with `lib` declaring no `gone`, or `import nosuchmod`), the import is a symbol of its own, described by `name` alone, since it declares nothing in the scope it stands in. A name that scope also binds some other way is a second symbol, with `definedIn` and `qualifiedName`. In module `m`, `from lib import gone` / `gone()` / `gone = None` / `gone()` gives the first call the import's id, and the assignment target and the second call `m.gone`'s. A reference both reach, as after `try: from lib import gone` / `except ImportError: def gone(): ...`, gets the one `BindingInfo` resolves to, which is the one first in the source.
 
 Over a 71-file project, a symbol binding with its share of the table costs about 63 bytes against 120 for a `BindingInfo`. `includeSymbols` reports 75% more bindings than `includeBindings` and still adds slightly less payload: 19% over no bindings, against 20%.
 

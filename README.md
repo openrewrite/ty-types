@@ -259,6 +259,8 @@ Attached to `ExprCall` nodes. Contains the resolved signature at the call site, 
 | `returnTypeId` | `integer \| null` | Return type (specialized if generic) |
 | `typeArguments` | `integer[]` | Type arguments inferred for generic calls (e.g. `T=int`) |
 
+For an overloaded callee the signature is the first overload whose parameters accept the call's arguments, or the first overload when none does.
+
 ### ParameterInfo
 
 ```json

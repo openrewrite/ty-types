@@ -337,8 +337,13 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
             CheckTypesMode::Finalize,
         );
 
-        // Pick the first matching overload (fallback to first overload)
-        let binding = bindings.iter_flat().flatten().next()?;
+        // After type checking, `matching_overloads` yields only the overloads that
+        // accept these arguments. A call no overload accepts describes the first one.
+        let binding = bindings
+            .iter_flat()
+            .find_map(|callable| callable.matching_overloads().next())
+            .map(|(_, binding)| binding)
+            .or_else(|| bindings.iter_flat().flatten().next())?;
 
         let specialization = binding.merged_specialization(db);
 

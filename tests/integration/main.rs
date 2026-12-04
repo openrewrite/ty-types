@@ -3349,6 +3349,96 @@ fn a_file_outside_any_module_still_gets_symbols() {
 }
 
 #[test]
+fn a_symbol_in_a_lambda_comprehension_or_type_params_scope_names_that_scope() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "lam = lambda c: [x for x in c]\n",
+                "s = {e for e in lam([])}\n",
+                "d = {k: 1 for k in s}\n",
+                "g = (y for y in d)\n",
+                "def f[T](a: T) -> T:\n",
+                "    return a\n",
+                "class C[U]:\n",
+                "    item: U\n",
+                "type A[V] = list[V]\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for (name, expected) in [
+        ("c", "m.<locals of lambda>.c"),
+        ("x", "m.<locals of lambda>.<locals of list comprehension>.x"),
+        ("e", "m.<locals of set comprehension>.e"),
+        ("k", "m.<locals of dict comprehension>.k"),
+        ("y", "m.<locals of generator expression>.y"),
+        ("T", "m.<type params of function 'f'>.T"),
+        ("a", "m.<locals of function 'f'>.a"),
+        ("U", "m.<type params of class 'C'>.U"),
+        ("V", "m.<type params of type alias 'A'>.V"),
+    ] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id)["qualifiedName"], expected, "{name}");
+    }
+}
+
+#[test]
+fn an_import_ty_cannot_follow_names_no_defining_module() {
+    let results = symbol_results(
+        &[
+            ("lib.py", "def present():\n    return 1\n"),
+            (
+                "m.py",
+                concat!(
+                    "from lib import gone\n",
+                    "import nosuchmod\n",
+                    "gone()\n",
+                    "gone()\n",
+                    "nosuchmod.f()\n",
+                ),
+            ),
+        ],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for name in ["gone", "nosuchmod"] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id), serde_json::json!({"name": name}));
+    }
+}
+
+#[test]
+fn a_failed_import_and_another_binding_of_the_name_get_separate_symbols() {
+    let results = symbol_results(
+        &[
+            ("lib.py", "def present():\n    return 1\n"),
+            (
+                "m.py",
+                "from lib import gone\ngone()\ndef f(a=(gone := 1)):\n    pass\ngone\n",
+            ),
+        ],
+        &["m.py"],
+    );
+    let m = &results[0];
+    // The call reaches only the import. The walrus target and the last read are the
+    // walrus's, which binds at module scope.
+    let ids = symbol_ids(m, "ExprName", "gone");
+    let (imported, bound) = (ids[0].unwrap(), ids[1].unwrap());
+    assert_ne!(imported, bound);
+    assert_eq!(ids, [Some(imported), Some(bound), Some(bound)]);
+    assert_eq!(
+        symbol_entry(m, imported),
+        serde_json::json!({"name": "gone"})
+    );
+    assert_eq!(
+        symbol_entry(m, bound),
+        serde_json::json!({"name": "gone", "definedIn": "m", "qualifiedName": "m.gone"}),
+    );
+}
+
+#[test]
 fn one_shot_symbols_takes_precedence_over_bindings() {
     let dir = create_test_project(&[("m.py", "x = 1\nprint(x)\n")]);
     let root = dir.path().to_str().unwrap();

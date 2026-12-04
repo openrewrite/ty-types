@@ -9,7 +9,11 @@ use crate::protocol::{SymbolId, SymbolInfo};
 /// A variable: the place a scope of a file binds. Every assignment to `x` in one
 /// scope shares it, unlike the salsa id of a `Definition`, which is per assignment
 /// and may change between revisions.
-pub type SymbolKey = (File, FileScopeId, ScopedPlaceId);
+///
+/// The flag marks an import ty could not follow. It declares nothing where it
+/// stands, so references reaching it get a symbol apart from the place's other
+/// bindings, one without a defining module.
+pub type SymbolKey = (File, FileScopeId, ScopedPlaceId, bool);
 
 /// Gives each variable a session-stable id, and reports each symbol's description
 /// only in the first response that mentions it.

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::panic::UnwindSafe;
 
 use ruff_python_ast::{
@@ -59,9 +59,9 @@ fn only_definition<'db>(resolved: ResolvedDefinition<'db>) -> Option<Definition<
 
 pub struct CollectionResult {
     pub nodes: Vec<NodeAttribution>,
-    pub new_types: HashMap<TypeId, TypeDescriptor>,
+    pub new_types: BTreeMap<TypeId, TypeDescriptor>,
     /// Present under `BindingMode::Symbols`.
-    pub new_symbols: Option<HashMap<SymbolId, SymbolInfo>>,
+    pub new_symbols: Option<BTreeMap<SymbolId, SymbolInfo>>,
 }
 
 /// Which `binding`, if any, a reference carries.

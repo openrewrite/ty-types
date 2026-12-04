@@ -8,6 +8,14 @@ use protocol::*;
 
 /// Helper: spawn ty-types, send JSON-RPC requests, collect responses.
 fn run_session(requests: &[&str]) -> Vec<serde_json::Value> {
+    run_session_lines(requests)
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The response lines of a session, as ty-types wrote them.
+fn run_session_lines(requests: &[&str]) -> Vec<String> {
     let binary = env!("CARGO_BIN_EXE_ty-types");
 
     let mut child = Command::new(binary)
@@ -29,10 +37,7 @@ fn run_session(requests: &[&str]) -> Vec<serde_json::Value> {
     drop(stdin); // close stdin to signal EOF
 
     // Read all responses
-    let responses: Vec<serde_json::Value> = reader
-        .lines()
-        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
-        .collect();
+    let responses: Vec<String> = reader.lines().map(|l| l.unwrap()).collect();
 
     child.wait().unwrap();
     responses
@@ -3115,6 +3120,29 @@ fn get_types_with_symbols_request(file: &str, id: u64) -> String {
         "id": id
     })
     .to_string()
+}
+
+#[test]
+fn responses_are_byte_identical_across_processes() {
+    // Clients read a type or symbol table's entries in the order they arrive.
+    let classes: String = (0..30)
+        .map(|i| format!("class C{i}:\n    def m(self, x: int) -> 'C{i}': ...\n"))
+        .collect();
+    let dir = create_test_project(&[("mypkg/__init__.py", &classes)]);
+    let pkg_root = dir.path().join("mypkg");
+    let file = pkg_root.join("__init__.py");
+    let run = || {
+        run_session_lines(&[
+            &initialize_request(dir.path().to_str().unwrap(), 1),
+            &get_types_with_symbols_request(file.to_str().unwrap(), 2),
+            &get_library_api_request(pkg_root.to_str().unwrap(), 3),
+            &shutdown_request(99),
+        ])
+    };
+
+    let first = run();
+    assert_eq!(first.len(), 4);
+    assert_eq!(first, run());
 }
 
 /// One `getTypes` result per file in `requested`, all from one session under

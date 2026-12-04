@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ruff_db::files::File;
 use ty_python_core::place::ScopedPlaceId;
@@ -20,7 +20,7 @@ pub type SymbolKey = (File, FileScopeId, ScopedPlaceId, bool);
 #[derive(Default)]
 pub struct SymbolRegistry {
     ids: HashMap<SymbolKey, SymbolId>,
-    new_symbols: HashMap<SymbolId, SymbolInfo>,
+    new_symbols: BTreeMap<SymbolId, SymbolInfo>,
 }
 
 impl SymbolRegistry {
@@ -37,7 +37,7 @@ impl SymbolRegistry {
         id
     }
 
-    pub fn drain_new_symbols(&mut self) -> HashMap<SymbolId, SymbolInfo> {
+    pub fn drain_new_symbols(&mut self) -> BTreeMap<SymbolId, SymbolInfo> {
         std::mem::take(&mut self.new_symbols)
     }
 }

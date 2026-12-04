@@ -22,8 +22,9 @@ use crate::protocol::{
 
 /// Bounds which class literals get fully expanded vs. emitted as `classRef`.
 pub enum Boundary {
-    /// Local iff the class's file is under any of these filesystem roots.
-    UnderRoots(Vec<SystemPathBuf>),
+    /// Local iff the class's file is under any of these filesystem roots. A library request
+    /// names each of its files as a root, so this can hold thousands.
+    UnderRoots(FxHashSet<SystemPathBuf>),
     /// Local iff the class's top-level module name is in this set (stdlib extraction).
     Modules(rustc_hash::FxHashSet<String>),
 }
@@ -96,10 +97,11 @@ impl<'db> TypeRegistry<'db> {
             return false;
         };
         let local = match boundary {
+            // `p` starts with a root exactly when one of its ancestors, itself included, is one.
             Boundary::UnderRoots(roots) => file
                 .path(db)
                 .as_system_path()
-                .is_some_and(|p| roots.iter().any(|root| p.starts_with(root.as_path()))),
+                .is_some_and(|p| p.ancestors().any(|ancestor| roots.contains(ancestor))),
             Boundary::Modules(modules) => self.resolve_module_name(db, file).is_some_and(|name| {
                 let top = name.split('.').next().unwrap_or(name.as_str());
                 modules.contains(top)
@@ -145,7 +147,7 @@ impl<'db> TypeRegistry<'db> {
     }
 
     /// Get all descriptors as a map.
-    pub fn all_descriptors(&self) -> std::collections::HashMap<TypeId, TypeDescriptor> {
+    pub fn all_descriptors(&self) -> std::collections::BTreeMap<TypeId, TypeDescriptor> {
         self.descriptors
             .iter()
             .map(|(&id, d)| (id, d.clone()))
@@ -156,7 +158,7 @@ impl<'db> TypeRegistry<'db> {
     /// descriptors. Draining is the only thing that clears the pending set, so types
     /// registered by a request that failed part-way reach the client with the next
     /// successful one.
-    pub fn drain_new_types(&mut self) -> std::collections::HashMap<TypeId, TypeDescriptor> {
+    pub fn drain_new_types(&mut self) -> std::collections::BTreeMap<TypeId, TypeDescriptor> {
         self.tracked_new_ids
             .drain(..)
             .filter_map(|id| self.descriptors.get(&id).map(|d| (id, d.clone())))

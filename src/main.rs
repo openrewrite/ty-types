@@ -136,8 +136,8 @@ fn run_oneshot(
     let program = db.project().program(&db);
     let mut registry = TypeRegistry::new(program);
     let mut symbol_registry = symbols.then(SymbolRegistry::default);
-    let mut symbol_table = symbols.then(std::collections::HashMap::new);
-    let mut files = std::collections::HashMap::new();
+    let mut symbol_table = symbols.then(std::collections::BTreeMap::new);
+    let mut files = std::collections::BTreeMap::new();
     let mut skipped = 0usize;
 
     for file_arg in file_args {
@@ -232,7 +232,7 @@ fn run_serve() {
                             &stdout,
                             &JsonRpcResponse::success(
                                 request.id.clone(),
-                                serde_json::to_value(InitializeResult { ok: true }).unwrap(),
+                                InitializeResult { ok: true },
                             ),
                         );
                         session
@@ -468,13 +468,13 @@ fn belongs_to_a_module(db: &ProjectDatabase, file: File) -> bool {
 /// A boundary over `roots`, spelled both canonically and as given. `resolve_file`
 /// keeps the symlinked spelling of a file only that spelling makes importable.
 fn under_roots(db: &ProjectDatabase, roots: &[SystemPathBuf]) -> Boundary {
-    let mut spellings = Vec::new();
+    let mut spellings = rustc_hash::FxHashSet::default();
     for root in roots {
         let canonical = project::canonical(db.system(), root);
         if canonical != *root {
-            spellings.push(canonical);
+            spellings.insert(canonical);
         }
-        spellings.push(root.clone());
+        spellings.insert(root.clone());
     }
     Boundary::UnderRoots(spellings)
 }
@@ -539,7 +539,7 @@ fn handle_get_types<'db>(
         symbols: result.new_symbols,
     };
 
-    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+    JsonRpcResponse::success(request.id.clone(), response)
 }
 
 fn handle_get_type_registry(
@@ -550,7 +550,7 @@ fn handle_get_type_registry(
         types: registry.all_descriptors(),
     };
 
-    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+    JsonRpcResponse::success(request.id.clone(), response)
 }
 
 fn handle_get_library_api(
@@ -613,7 +613,7 @@ fn handle_get_library_api(
     }
 
     let response = GetLibraryApiResult { modules, types };
-    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+    JsonRpcResponse::success(request.id.clone(), response)
 }
 
 fn handle_get_stdlib_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> JsonRpcResponse {
@@ -656,12 +656,12 @@ fn handle_get_stdlib_api(request: &JsonRpcRequest, db: &ProjectDatabase) -> Json
     }
 
     let response = GetLibraryApiResult { modules, types };
-    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+    JsonRpcResponse::success(request.id.clone(), response)
 }
 
 fn handle_get_read_files(request: &JsonRpcRequest, read_files: &ReadFiles) -> JsonRpcResponse {
     let response = GetReadFilesResult {
         read_files: read_files.to_vec(),
     };
-    JsonRpcResponse::success(request.id.clone(), serde_json::to_value(response).unwrap())
+    JsonRpcResponse::success(request.id.clone(), response)
 }

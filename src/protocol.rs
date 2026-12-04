@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 // ─── JSON-RPC envelope ───────────────────────────────────────────────
 
@@ -17,7 +17,7 @@ pub struct JsonRpcRequest {
 pub struct JsonRpcResponse {
     pub jsonrpc: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<serde_json::Value>,
+    pub result: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<JsonRpcError>,
     pub id: serde_json::Value,
@@ -30,10 +30,10 @@ pub struct JsonRpcError {
 }
 
 impl JsonRpcResponse {
-    pub fn success(id: serde_json::Value, result: serde_json::Value) -> Self {
+    pub fn success(id: serde_json::Value, result: impl Serialize) -> Self {
         Self {
             jsonrpc: "2.0",
-            result: Some(result),
+            result: Some(serde_json::value::to_raw_value(&result).unwrap()),
             error: None,
             id,
         }
@@ -126,15 +126,15 @@ pub struct InitializeResult {
 #[serde(rename_all = "camelCase")]
 pub struct GetTypesResult {
     pub nodes: Vec<NodeAttribution>,
-    pub types: HashMap<TypeId, TypeDescriptor>,
+    pub types: BTreeMap<TypeId, TypeDescriptor>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub symbols: Option<HashMap<SymbolId, SymbolInfo>>,
+    pub symbols: Option<BTreeMap<SymbolId, SymbolInfo>>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetTypeRegistryResult {
-    pub types: HashMap<TypeId, TypeDescriptor>,
+    pub types: BTreeMap<TypeId, TypeDescriptor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,7 +161,7 @@ pub struct LibraryModuleInfo {
 #[serde(rename_all = "camelCase")]
 pub struct GetLibraryApiResult {
     pub modules: Vec<LibraryModuleInfo>,
-    pub types: HashMap<TypeId, TypeDescriptor>,
+    pub types: BTreeMap<TypeId, TypeDescriptor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,10 +173,10 @@ pub struct GetReadFilesResult {
 /// CLI one-shot output: nodes grouped by file, shared type registry.
 #[derive(Debug, Serialize)]
 pub struct CliResult {
-    pub files: HashMap<String, Vec<NodeAttribution>>,
-    pub types: HashMap<TypeId, TypeDescriptor>,
+    pub files: BTreeMap<String, Vec<NodeAttribution>>,
+    pub types: BTreeMap<TypeId, TypeDescriptor>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub symbols: Option<HashMap<SymbolId, SymbolInfo>>,
+    pub symbols: Option<BTreeMap<SymbolId, SymbolInfo>>,
 }
 
 // ─── Node attribution ────────────────────────────────────────────────

@@ -72,6 +72,8 @@ The type registry persists across `getTypes` requests within a session. Each `ge
 
 To retrieve the full accumulated registry at any point, call `getTypeRegistry`.
 
+Every table keyed by id, such as `types` and `symbols`, lists its entries in ascending id order. One request against the same files gives the same bytes in every process.
+
 ## JSON-RPC methods
 
 ### `initialize`

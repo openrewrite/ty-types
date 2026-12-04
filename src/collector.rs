@@ -8,6 +8,9 @@ use ruff_python_ast::{
 use ruff_text_size::Ranged;
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::{Definition, DefinitionKind};
+use ty_python_core::place::ScopedPlaceId;
+use ty_python_core::place_table;
+use ty_python_core::symbol::ScopedSymbolId;
 use ty_python_semantic::types::call::CallArguments;
 use ty_python_semantic::types::call::bind::CheckTypesMode;
 use ty_python_semantic::types::constraints::ConstraintSetBuilder;
@@ -19,14 +22,16 @@ use ty_python_semantic::types::signatures::{ConcatenateTail, ParametersKind};
 use ty_python_semantic::types::{ParameterKind, ProgramEnvironment, Type, TypeContext};
 use ty_python_semantic::types::{binding_type, inferred_declaration};
 use ty_python_semantic::{
-    Db, HasType, ImportAliasResolution, ResolvedDefinition, SemanticModel,
+    Db, HasDefinition, HasType, ImportAliasResolution, ResolvedDefinition, SemanticModel,
     definitions_for_attribute, definitions_for_name,
 };
 
 use crate::protocol::{
-    BindingInfo, CallSignatureInfo, NodeAttribution, ParameterInfo, TypeDescriptor, TypeId,
+    BindingInfo, CallSignatureInfo, NodeAttribution, ParameterInfo, SymbolId, SymbolInfo,
+    TypeDescriptor, TypeId,
 };
 use crate::registry::TypeRegistry;
+use crate::symbols::SymbolRegistry;
 
 /// Runs `f`, converting a panic inside ty's inference into an error message.
 ///
@@ -54,13 +59,25 @@ fn only_definition<'db>(resolved: ResolvedDefinition<'db>) -> Option<Definition<
 pub struct CollectionResult {
     pub nodes: Vec<NodeAttribution>,
     pub new_types: HashMap<TypeId, TypeDescriptor>,
+    /// Present under `BindingMode::Symbols`.
+    pub new_symbols: Option<HashMap<SymbolId, SymbolInfo>>,
+}
+
+/// Which `binding`, if any, a reference carries.
+pub enum BindingMode<'a> {
+    Off,
+    /// Module and qualified name, on name and attribute references.
+    Named,
+    /// A session-stable symbol id, on name and attribute references and on
+    /// parameter declarations.
+    Symbols(&'a mut SymbolRegistry),
 }
 
 pub fn collect_types<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     registry: &mut TypeRegistry<'db>,
-    include_bindings: bool,
+    bindings: BindingMode<'_>,
 ) -> CollectionResult {
     let ast = ruff_db::parsed::parsed_module(db, file.python_file(db)).load(db);
 
@@ -71,35 +88,50 @@ pub fn collect_types<'db>(
         env: ProgramEnvironment::from_program(file.program(db)),
         db,
         registry,
-        include_bindings,
+        bindings,
         nodes: Vec::new(),
     };
 
     collector.visit_body(ast.suite());
 
     let new_types = collector.registry.drain_new_types();
+    let new_symbols = match &mut collector.bindings {
+        BindingMode::Symbols(symbols) => Some(symbols.drain_new_symbols()),
+        _ => None,
+    };
 
     CollectionResult {
         nodes: collector.nodes,
         new_types,
+        new_symbols,
     }
 }
 
-struct TypeCollector<'db, 'reg> {
+struct TypeCollector<'db, 'reg, 'sym> {
     model: SemanticModel<'db>,
     env: ProgramEnvironment<'db>,
     db: &'db dyn Db,
     registry: &'reg mut TypeRegistry<'db>,
-    include_bindings: bool,
+    bindings: BindingMode<'sym>,
     nodes: Vec<NodeAttribution>,
 }
 
-impl<'db, 'reg> TypeCollector<'db, 'reg> {
+impl<'db> TypeCollector<'db, '_, '_> {
     fn record_node(
         &mut self,
         node_kind: &'static str,
         range: ruff_text_size::TextRange,
         type_id: Option<TypeId>,
+    ) {
+        self.record_binding_node(node_kind, range, type_id, None);
+    }
+
+    fn record_binding_node(
+        &mut self,
+        node_kind: &'static str,
+        range: ruff_text_size::TextRange,
+        type_id: Option<TypeId>,
+        binding: Option<BindingInfo>,
     ) {
         self.nodes.push(NodeAttribution {
             start: range.start().into(),
@@ -107,7 +139,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
             node_kind: Cow::Borrowed(node_kind),
             type_id,
             call_signature: None,
-            binding: None,
+            binding,
         });
     }
 
@@ -134,23 +166,24 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
         inferred: Option<Type<'db>>,
         type_id: Option<TypeId>,
     ) {
-        let binding = self
-            .include_bindings
-            .then(|| self.binding_info(expr, inferred))
-            .flatten();
-        self.nodes.push(NodeAttribution {
-            start: expr.range().start().into(),
-            end: expr.range().end().into(),
-            node_kind: Cow::Borrowed(node_kind),
-            type_id,
-            call_signature: None,
-            binding,
-        });
+        let binding = match self.bindings {
+            BindingMode::Off => None,
+            BindingMode::Named => self
+                .binding_definition(expr, inferred)
+                .and_then(|definition| self.named_binding(definition)),
+            BindingMode::Symbols(_) => self
+                .binding_definition(expr, inferred)
+                .and_then(|definition| self.symbol_binding(definition)),
+        };
+        self.record_binding_node(node_kind, expr.range(), type_id, binding);
     }
 
     /// Resolves a reference to the definition that binds it, through re-export chains.
-    fn binding_info(&self, expr: &ast::Expr, inferred: Option<Type<'db>>) -> Option<BindingInfo> {
-        let db = self.db;
+    fn binding_definition(
+        &self,
+        expr: &ast::Expr,
+        inferred: Option<Type<'db>>,
+    ) -> Option<Definition<'db>> {
         let candidates: Vec<Definition<'db>> = match expr {
             ast::Expr::Name(name) => self.definitions_reaching(name),
             ast::Expr::Attribute(attribute) => definitions_for_attribute(&self.model, attribute),
@@ -168,8 +201,8 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
         let matched = self
             .bound_types_here(expr)
             .unwrap_or_else(|| vec![inferred]);
-        let definition = match candidates.as_slice() {
-            [definition] => *definition,
+        match candidates.as_slice() {
+            [definition] => Some(*definition),
             _ => candidates
                 .iter()
                 .copied()
@@ -177,13 +210,43 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
                     let types = self.reference_types_of(*definition);
                     matched.iter().any(|ty| types.contains(ty))
                 })
-                .or_else(|| candidates.first().copied())?,
-        };
+                .or_else(|| candidates.first().copied()),
+        }
+    }
 
-        Some(BindingInfo {
-            defined_in: self.module_name_of(definition.file(db))?,
+    fn named_binding(&self, definition: Definition<'db>) -> Option<BindingInfo> {
+        let db = self.db;
+        Some(BindingInfo::Named {
+            defined_in: module_name_of(db, &self.env, definition.file(db))?,
             qualified_name: self.qualified_name_of(definition)?,
         })
+    }
+
+    /// The variable `definition` assigns. A definition of an attribute
+    /// (`self.x = ...`) assigns a member rather than a variable and has none.
+    fn symbol_binding(&mut self, definition: Definition<'db>) -> Option<BindingInfo> {
+        let db = self.db;
+        let place = definition.place(db);
+        let ScopedPlaceId::Symbol(symbol) = place else {
+            return None;
+        };
+        let env = &self.env;
+        let BindingMode::Symbols(symbols) = &mut self.bindings else {
+            return None;
+        };
+        let key = (definition.file(db), definition.file_scope(db), place);
+        let symbol_id = symbols.intern(key, || describe_symbol(db, env, definition, symbol));
+        Some(BindingInfo::Symbol { symbol_id })
+    }
+
+    /// Parameter declarations carry a binding only under `BindingMode::Symbols`, so
+    /// a client can give the declaration and its uses one variable.
+    fn parameter_binding(&mut self, parameter: &ast::Parameter) -> Option<BindingInfo> {
+        if !matches!(self.bindings, BindingMode::Symbols(_)) {
+            return None;
+        }
+        let definition = parameter.definition(&self.model);
+        self.symbol_binding(definition)
     }
 
     /// The definitions whose value this use of `name` can read, followed through imports.
@@ -293,13 +356,6 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
                 _ => None,
             }
         })
-    }
-
-    fn module_name_of(&self, file: ruff_db::files::File) -> Option<String> {
-        let db = self.db;
-        let resolver_file =
-            ty_module_resolver::ResolverFile::new(db, file, self.env.resolver_environment(db));
-        ty_module_resolver::file_to_module(db, resolver_file).map(|m| m.name(db).to_string())
     }
 
     fn register_type(&mut self, ty: ty_python_semantic::types::Type<'db>) -> TypeId {
@@ -455,7 +511,7 @@ impl<'db, 'reg> TypeCollector<'db, 'reg> {
     }
 }
 
-impl SourceOrderVisitor<'_> for TypeCollector<'_, '_> {
+impl SourceOrderVisitor<'_> for TypeCollector<'_, '_, '_> {
     fn visit_stmt(&mut self, stmt: &ast::Stmt) {
         match stmt {
             ast::Stmt::FunctionDef(function) => {
@@ -542,27 +598,26 @@ impl SourceOrderVisitor<'_> for TypeCollector<'_, '_> {
     }
 
     fn visit_parameter(&mut self, parameter: &ast::Parameter) {
-        if let Some(ty) = parameter.inferred_type(&self.model) {
-            let type_id = self.register_type(ty);
-            self.record_node("Parameter", parameter.range(), Some(type_id));
-        } else {
-            self.record_node("Parameter", parameter.range(), None);
-        }
+        let type_id = parameter
+            .inferred_type(&self.model)
+            .map(|ty| self.register_type(ty));
+        let binding = self.parameter_binding(parameter);
+        self.record_binding_node("Parameter", parameter.range(), type_id, binding);
 
         source_order::walk_parameter(self, parameter);
     }
 
     fn visit_parameter_with_default(&mut self, parameter_with_default: &ast::ParameterWithDefault) {
-        if let Some(ty) = parameter_with_default.inferred_type(&self.model) {
-            let type_id = self.register_type(ty);
-            self.record_node(
-                "ParameterWithDefault",
-                parameter_with_default.range(),
-                Some(type_id),
-            );
-        } else {
-            self.record_node("ParameterWithDefault", parameter_with_default.range(), None);
-        }
+        let type_id = parameter_with_default
+            .inferred_type(&self.model)
+            .map(|ty| self.register_type(ty));
+        let binding = self.parameter_binding(&parameter_with_default.parameter);
+        self.record_binding_node(
+            "ParameterWithDefault",
+            parameter_with_default.range(),
+            type_id,
+            binding,
+        );
 
         source_order::walk_parameter_with_default(self, parameter_with_default);
     }
@@ -576,6 +631,39 @@ impl SourceOrderVisitor<'_> for TypeCollector<'_, '_> {
         }
 
         source_order::walk_alias(self, alias);
+    }
+}
+
+fn module_name_of(
+    db: &dyn Db,
+    env: &ProgramEnvironment<'_>,
+    file: ruff_db::files::File,
+) -> Option<String> {
+    let resolver_file =
+        ty_module_resolver::ResolverFile::new(db, file, env.resolver_environment(db));
+    ty_module_resolver::file_to_module(db, resolver_file).map(|m| m.name(db).to_string())
+}
+
+/// Names the variable from the place table, which covers every kind of
+/// definition, where `Definition::name` covers only some.
+fn describe_symbol<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    definition: Definition<'db>,
+    symbol: ScopedSymbolId,
+) -> SymbolInfo {
+    let scope = definition.scope(db);
+    let name = place_table(db, scope).symbol(symbol).name().to_string();
+    let defined_in = module_name_of(db, env, definition.file(db));
+    let qualified_name = defined_in.is_some().then(|| {
+        let mut components = qualified_name_components_from_scope(db, scope);
+        components.push(name.clone());
+        components.join(".")
+    });
+    SymbolInfo {
+        name,
+        defined_in,
+        qualified_name,
     }
 }
 

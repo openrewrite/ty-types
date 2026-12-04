@@ -73,6 +73,9 @@ pub struct GetTypesParams {
     pub include_display: bool,
     #[serde(default)]
     pub include_bindings: bool,
+    /// Implies `include_bindings`, and reports each binding as a `SymbolId`.
+    #[serde(default)]
+    pub include_symbols: bool,
 }
 
 fn default_true() -> bool {
@@ -124,6 +127,8 @@ pub struct InitializeResult {
 pub struct GetTypesResult {
     pub nodes: Vec<NodeAttribution>,
     pub types: HashMap<TypeId, TypeDescriptor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<HashMap<SymbolId, SymbolInfo>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -170,6 +175,8 @@ pub struct GetReadFilesResult {
 pub struct CliResult {
     pub files: HashMap<String, Vec<NodeAttribution>>,
     pub types: HashMap<TypeId, TypeDescriptor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<HashMap<SymbolId, SymbolInfo>>,
 }
 
 // ─── Node attribution ────────────────────────────────────────────────
@@ -191,15 +198,35 @@ pub struct NodeAttribution {
 }
 
 /// Where a referenced symbol is bound, resolved through re-export chains to the
-/// original binding. See README.md: BindingInfo.
+/// original binding, or under `includeSymbols` the variable a reference or
+/// parameter declaration names. See README.md: BindingInfo, Symbols.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum BindingInfo {
+    Named {
+        /// Module holding the binding, e.g. `pkg._impl`.
+        defined_in: String,
+        /// Dotted path including enclosing classes, e.g. `pkg._impl.SEP`,
+        /// `app.Holder.MAX`. `definedIn` says where the module part ends.
+        qualified_name: String,
+    },
+    /// Under `includeSymbols`: the variable, described in the `symbols` table.
+    Symbol { symbol_id: SymbolId },
+}
+
+/// Identifies a variable for the length of a session. See README.md: Symbols.
+pub type SymbolId = u32;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BindingInfo {
-    /// Module holding the binding, e.g. `pkg._impl`.
-    pub defined_in: String,
-    /// Dotted path including enclosing classes, e.g. `pkg._impl.SEP`,
-    /// `app.Holder.MAX`. `definedIn` says where the module part ends.
-    pub qualified_name: String,
+pub struct SymbolInfo {
+    pub name: String,
+    /// Absent for a file that does not resolve to a module, along with
+    /// `qualified_name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defined_in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qualified_name: Option<String>,
 }
 
 // ─── Call signature info ─────────────────────────────────────────────

@@ -689,7 +689,9 @@ fn module_name_of(
 /// PEP 572 binds a walrus target inside a comprehension in the scope containing
 /// the comprehension. ty keeps its definition in the comprehension, where its value
 /// is inferred, and marks the name there `global` or `nonlocal`. A name the owning
-/// scope has no symbol for stays the comprehension's.
+/// scope has no symbol for stays the comprehension's. Where the containing function
+/// declares the name `nonlocal` itself, the owner is further out, as for the
+/// function's own assignments to it.
 fn owning_symbol<'db>(
     db: &'db dyn Db,
     definition: Definition<'db>,
@@ -701,20 +703,29 @@ fn owning_symbol<'db>(
     if !is_comprehension(own) {
         return (own, symbol);
     }
-    let marked = index.place_table(own).symbol(symbol);
-    let owner = if marked.is_global() {
-        Some(FileScopeId::global())
-    } else if marked.is_nonlocal() {
-        index
-            .ancestor_scopes(own)
-            .map(|(id, _)| id)
-            .find(|&id| !is_comprehension(id))
-    } else {
-        None
-    };
-    owner
-        .and_then(|owner| Some((owner, index.place_table(owner).symbol_id(marked.name())?)))
-        .unwrap_or((own, symbol))
+    let name = index.place_table(own).symbol(symbol).name();
+    let (mut scope, mut scoped) = (own, symbol);
+    loop {
+        let marked = index.place_table(scope).symbol(scoped);
+        let owner = if marked.is_global() {
+            Some(FileScopeId::global())
+        } else if marked.is_nonlocal() {
+            index.ancestor_scopes(scope).map(|(id, _)| id).find(|&id| {
+                id != scope && !is_comprehension(id) && !index.scope(id).kind().is_class()
+            })
+        } else {
+            None
+        };
+        let Some((owner, owned)) =
+            owner.and_then(|owner| Some((owner, index.place_table(owner).symbol_id(name)?)))
+        else {
+            return (scope, scoped);
+        };
+        if owner == scope {
+            return (scope, scoped);
+        }
+        (scope, scoped) = (owner, owned);
+    }
 }
 
 /// Names the variable from the place table, which covers every kind of

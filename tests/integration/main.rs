@@ -3357,6 +3357,14 @@ fn a_walrus_in_a_comprehension_binds_the_containing_scopes_symbol() {
                 "\n",
                 "hits = [(hit := v) for v in range(3)]\n",
                 "print(hit)\n",
+                "\n",
+                "def outer(xs):\n",
+                "    seen = 0\n",
+                "    def inner():\n",
+                "        nonlocal seen\n",
+                "        [(seen := x) for x in xs]\n",
+                "        return seen\n",
+                "    return seen\n",
             ),
         )],
         &["m.py"],
@@ -3366,6 +3374,7 @@ fn a_walrus_in_a_comprehension_binds_the_containing_scopes_symbol() {
         ("total", "m.<locals of function 'partial'>.total"),
         ("last", "m.<locals of function 'first'>.last"),
         ("hit", "m.hit"),
+        ("seen", "m.<locals of function 'outer'>.seen"),
     ] {
         let id = one_symbol(m, name);
         assert_eq!(symbol_entry(m, id)["qualifiedName"], expected, "{name}");

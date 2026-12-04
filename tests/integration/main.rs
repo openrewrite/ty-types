@@ -3341,6 +3341,38 @@ fn a_global_or_nonlocal_name_gets_the_owning_scopes_symbol() {
 }
 
 #[test]
+fn a_walrus_in_a_comprehension_binds_the_containing_scopes_symbol() {
+    let results = symbol_results(
+        &[(
+            "m.py",
+            concat!(
+                "def partial(values):\n",
+                "    total = 0\n",
+                "    sums = [total := total + v for v in values]\n",
+                "    return total\n",
+                "\n",
+                "def first(rows):\n",
+                "    if any([(last := w) for w in row] for row in rows):\n",
+                "        return last\n",
+                "\n",
+                "hits = [(hit := v) for v in range(3)]\n",
+                "print(hit)\n",
+            ),
+        )],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for (name, expected) in [
+        ("total", "m.<locals of function 'partial'>.total"),
+        ("last", "m.<locals of function 'first'>.last"),
+        ("hit", "m.hit"),
+    ] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id)["qualifiedName"], expected, "{name}");
+    }
+}
+
+#[test]
 fn a_file_outside_any_module_still_gets_symbols() {
     let results = symbol_results(&[("my-script.py", "x = 1\nprint(x)\n")], &["my-script.py"]);
     let script = &results[0];

@@ -9,9 +9,9 @@ use ruff_text_size::Ranged;
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
-use ty_python_core::scope::NodeWithScopeKind;
+use ty_python_core::scope::{FileScopeId, NodeWithScopeKind, ScopeKind};
+use ty_python_core::semantic_index;
 use ty_python_core::symbol::ScopedSymbolId;
-use ty_python_core::{place_table, semantic_index};
 use ty_python_semantic::types::call::CallArguments;
 use ty_python_semantic::types::call::bind::CheckTypesMode;
 use ty_python_semantic::types::constraints::ConstraintSetBuilder;
@@ -266,14 +266,15 @@ impl<'db> TypeCollector<'db, '_, '_> {
         };
         // `resolve_definition` follows every import it can, so one reaching here it could not.
         let unfollowed_import = definition.kind(db).is_import();
+        let (scope, symbol) = owning_symbol(db, definition, symbol);
         let key = (
             definition.file(db),
-            definition.file_scope(db),
-            place,
+            scope,
+            ScopedPlaceId::Symbol(symbol),
             unfollowed_import,
         );
         let symbol_id = symbols.intern(key, || {
-            describe_symbol(db, env, definition, symbol, unfollowed_import)
+            describe_symbol(db, env, definition, scope, symbol, unfollowed_import)
         });
         Some(BindingInfo::Symbol { symbol_id })
     }
@@ -683,23 +684,57 @@ fn module_name_of(
     ty_module_resolver::file_to_module(db, resolver_file).map(|m| m.name(db).to_string())
 }
 
+/// The scope owning the variable `definition` assigns, and its symbol there.
+///
+/// PEP 572 binds a walrus target inside a comprehension in the scope containing
+/// the comprehension. ty keeps its definition in the comprehension, where its value
+/// is inferred, and marks the name there `global` or `nonlocal`. A name the owning
+/// scope has no symbol for stays the comprehension's.
+fn owning_symbol<'db>(
+    db: &'db dyn Db,
+    definition: Definition<'db>,
+    symbol: ScopedSymbolId,
+) -> (FileScopeId, ScopedSymbolId) {
+    let index = semantic_index(db, definition.program_file(db));
+    let own = definition.file_scope(db);
+    let is_comprehension = |id: FileScopeId| index.scope(id).kind() == ScopeKind::Comprehension;
+    if !is_comprehension(own) {
+        return (own, symbol);
+    }
+    let marked = index.place_table(own).symbol(symbol);
+    let owner = if marked.is_global() {
+        Some(FileScopeId::global())
+    } else if marked.is_nonlocal() {
+        index
+            .ancestor_scopes(own)
+            .map(|(id, _)| id)
+            .find(|&id| !is_comprehension(id))
+    } else {
+        None
+    };
+    owner
+        .and_then(|owner| Some((owner, index.place_table(owner).symbol_id(marked.name())?)))
+        .unwrap_or((own, symbol))
+}
+
 /// Names the variable from the place table, which covers every kind of
 /// definition, where `Definition::name` covers only some.
 fn describe_symbol<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     definition: Definition<'db>,
+    scope: FileScopeId,
     symbol: ScopedSymbolId,
     unfollowed_import: bool,
 ) -> SymbolInfo {
-    let scope = definition.scope(db);
-    let name = place_table(db, scope).symbol(symbol).name().to_string();
+    let index = semantic_index(db, definition.program_file(db));
+    let name = index.place_table(scope).symbol(symbol).name().to_string();
     let defined_in = (!unfollowed_import)
         .then(|| module_name_of(db, env, definition.file(db)))
         .flatten();
     let qualified_name = defined_in.as_ref().map(|module| {
         let mut components = vec![module.clone()];
-        components.extend(symbol_scope_components(db, definition));
+        components.extend(symbol_scope_components(db, definition, scope));
         components.push(name.clone());
         components.join(".")
     });
@@ -710,14 +745,17 @@ fn describe_symbol<'db>(
     }
 }
 
-/// The scopes between the module and the variable `definition` binds, outermost
-/// first. Class and function scopes read as ty spells them in `qualifiedName`.
+/// The scopes between the module and a variable `own` owns, outermost first.
+/// Class and function scopes read as ty spells them in `qualifiedName`.
 /// A type-params scope reads only for its own type params, since it also encloses
 /// the generic class's or function's body, whose names ty spells without it.
-fn symbol_scope_components<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Vec<String> {
+fn symbol_scope_components<'db>(
+    db: &'db dyn Db,
+    definition: Definition<'db>,
+    own: FileScopeId,
+) -> Vec<String> {
     let module = ruff_db::parsed::parsed_module(db, definition.python_file(db)).load(db);
     let index = semantic_index(db, definition.program_file(db));
-    let own = definition.file_scope(db);
     let mut components: Vec<String> = index
         .ancestor_scopes(own)
         .filter_map(|(id, scope)| match scope.node() {

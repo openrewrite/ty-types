@@ -3349,6 +3349,52 @@ fn a_file_outside_any_module_still_gets_symbols() {
 }
 
 #[test]
+fn an_import_ty_cannot_follow_names_no_defining_module() {
+    let results = symbol_results(
+        &[
+            ("lib.py", "def present():\n    return 1\n"),
+            (
+                "m.py",
+                concat!(
+                    "from lib import gone\n",
+                    "import nosuchmod\n",
+                    "gone()\n",
+                    "gone()\n",
+                    "nosuchmod.f()\n",
+                ),
+            ),
+        ],
+        &["m.py"],
+    );
+    let m = &results[0];
+    for name in ["gone", "nosuchmod"] {
+        let id = one_symbol(m, name);
+        assert_eq!(symbol_entry(m, id), serde_json::json!({"name": name}));
+    }
+}
+
+#[test]
+fn a_name_both_imported_and_declared_is_defined_where_it_is_declared() {
+    // The first reference reaches only the import, so the symbol is first met there.
+    let results = symbol_results(
+        &[
+            ("lib.py", "def present():\n    return 1\n"),
+            (
+                "m.py",
+                "from lib import gone\ngone()\ndef gone():\n    pass\ngone()\n",
+            ),
+        ],
+        &["m.py"],
+    );
+    let m = &results[0];
+    let gone = one_symbol(m, "gone");
+    assert_eq!(
+        symbol_entry(m, gone),
+        serde_json::json!({"name": "gone", "definedIn": "m", "qualifiedName": "m.gone"}),
+    );
+}
+
+#[test]
 fn one_shot_symbols_takes_precedence_over_bindings() {
     let dir = create_test_project(&[("m.py", "x = 1\nprint(x)\n")]);
     let root = dir.path().to_str().unwrap();

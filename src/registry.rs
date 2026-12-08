@@ -182,7 +182,7 @@ impl<'db> TypeRegistry<'db> {
         // dependency on the full AST of the defining module.
         let body_scope = func.first_overload_or_implementation(db).body_scope(db);
         let index = semantic_index(db, body_scope.program_file(db));
-        let class = index.class_definition_of_method(body_scope.file_scope_id(db))?;
+        let class = index.class_definition_of_method(db, body_scope.file_scope_id(db))?;
         let class_literal = original_class_type(db, class)?;
         Some(self.register_component(Type::ClassLiteral(class_literal), db))
     }
@@ -539,7 +539,7 @@ impl<'db> TypeRegistry<'db> {
                 // Extract type arguments from specialization
                 let class_type = instance.class(db, &env);
                 let type_args: Vec<TypeId> = class_type
-                    .static_class_literal(db)
+                    .static_class_literal_and_specialization(db)
                     .and_then(|(_, spec)| spec)
                     .map(|spec| {
                         spec.types(db)
@@ -578,7 +578,7 @@ impl<'db> TypeRegistry<'db> {
 
                     let class_type = nominal.class(db, &env);
                     let type_args: Vec<TypeId> = class_type
-                        .static_class_literal(db)
+                        .static_class_literal_and_specialization(db)
                         .and_then(|(_, spec)| spec)
                         .map(|spec| {
                             spec.types(db)

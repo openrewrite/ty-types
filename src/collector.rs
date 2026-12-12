@@ -423,7 +423,7 @@ impl<'db> TypeCollector<'db, '_, '_> {
                 .bindings(db, env)
                 .match_parameters(db, env, &call_arguments);
         let constraints = ConstraintSetBuilder::new();
-        let _ = bindings.check_types_impl(
+        bindings.check_types_impl(
             db,
             env,
             &constraints,
